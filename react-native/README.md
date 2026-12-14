@@ -114,7 +114,7 @@ There is no push: a reply is noticed when the app is opened.
 ```tsx
 <TelyBot {...bot.botProps} visitor={user ? {name: user.name, phone: user.phone, email: user.email} : undefined} />
 
-<!-- proven, not just offered: a JWT your server signed with the bot's identity secret (Business → Connections → Verified visitors) -->
+<!-- proven, not just offered: a JWT your server signed with the bot's identity secret (Your bot → Actions → Security → Verified visitors) -->
 ```tsx
 <TelyBot clientId="tb_live_…" visible={open} onClose={() => setOpen(false)} userToken={tokenFromYourServer} />
 ```
@@ -149,7 +149,7 @@ That is on purpose, and it is the one place this SDK raises. A wrong id can only
 <TelyBot clientId="tb_live_…" baseUrl="https://chat.mycompany.in" visible={open} onClose={close} />
 ```
 
-`baseUrl` must be an absolute `http(s)` origin. A **path prefix is kept**, so a self-host mounted under one works — `https://acme.example/support` loads `https://acme.example/support/chat/{clientId}`. A query string or a `#fragment` **throws**, because the SDK appends `/chat/{clientId}` and `https://host?x=1` would otherwise build the unusable `https://host?x=1/chat/tb_live_…`.
+`baseUrl` must be an absolute `https` origin; `http://` is accepted only for a server on your own network (localhost, a `.local` name, or a loopback, private or link-local address) and **throws** for any other host (2.1.0). A **path prefix is kept**, so a self-host mounted under one works — `https://acme.example/support` loads `https://acme.example/support/chat/{clientId}`. A query string or a `#fragment` **throws**, because the SDK appends `/chat/{clientId}` and `https://host?x=1` would otherwise build the unusable `https://host?x=1/chat/tb_live_…`.
 
 Point it at a host that redirects somewhere else and the redirect is treated as a link off the chat page (see below), which means it opens in the browser instead of loading.
 

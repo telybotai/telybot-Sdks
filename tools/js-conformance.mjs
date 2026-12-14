@@ -67,6 +67,16 @@ const URL_CASES = [
   ['https://staging.example.com/support', `https://staging.example.com/support/chat/${GOOD}`],
   ['https://staging.example.com/support/', `https://staging.example.com/support/chat/${GOOD}`],
 ];
+// http:// only for the developer's own network (CONTRACT.md, 2.1.0).
+const HTTP_CASES = [
+  ['http://localhost:3000', true], ['http://dev.localhost', true], ['http://macbook.local:3000', true],
+  ['http://127.0.0.1:3000', true], ['http://10.0.2.2:8080', true], ['http://172.16.0.4', true], ['http://172.31.255.1', true],
+  ['http://192.168.1.5:3000', true], ['http://169.254.10.1', true], ['http://[::1]:3000', true], ['http://[fd12::1]', true],
+  ['http://example.com', false], ['http://telybot.com', false], ['http://172.32.0.1', false], ['http://8.8.8.8', false],
+  ['http://127.0.0.1.example.com', false], ['http://localhost.example.com', false], ['http://[2001:db8::1]', false],
+  ['https://example.com', true],
+];
+const accepts = (fn) => { try { fn(); return true; } catch { return false; } };
 
 try {
   const rn = require_(join(outRn, 'index.js'));
@@ -76,7 +86,10 @@ try {
     const got = base === undefined ? rn.buildChatUrl(GOOD) : rn.buildChatUrl(GOOD, base);
     if (got !== want) { bad++; console.log(`      buildChatUrl(base=${base}) = ${got}`); }
   }
-  bad === 0 ? ok(`react-native: ${ID_CASES.length + URL_CASES.length} cases`) : no(`react-native: ${bad} wrong`);
+  for (const [base, want] of HTTP_CASES) {
+    if (accepts(() => rn.buildChatUrl(GOOD, base)) !== want) { bad++; console.log(`      buildChatUrl(base=${base}) ${want ? 'refused' : 'accepted'} wrongly`); }
+  }
+  bad === 0 ? ok(`react-native: ${ID_CASES.length + URL_CASES.length + HTTP_CASES.length} cases`) : no(`react-native: ${bad} wrong`);
 } catch (e) { no(`react-native: ${e.message.split('\n')[0]}`); }
 
 // ── React Native: the visitor ─────────────────────────────────────────────
@@ -207,7 +220,10 @@ try {
     try { ion.chatUrl(v); } catch { threw = true; }
     if (threw === valid) { bad++; console.log(`      chatUrl(${JSON.stringify(v)}) ${threw ? 'threw' : 'accepted'} wrongly`); }
   }
-  bad === 0 ? ok('ionic: url building and id validation') : no(`ionic: ${bad} wrong`);
+  for (const [base, want] of HTTP_CASES) {
+    if (accepts(() => ion.chatUrl(GOOD, base)) !== want) { bad++; console.log(`      chatUrl(base=${base}) ${want ? 'refused' : 'accepted'} wrongly`); }
+  }
+  bad === 0 ? ok('ionic: url building, id validation, http only on the local network') : no(`ionic: ${bad} wrong`);
 
   // A question cut through an emoji used to make open() THROW (URIError from
   // encodeURIComponent on half a character). A visitor never rides along:

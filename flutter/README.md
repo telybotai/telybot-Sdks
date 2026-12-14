@@ -23,7 +23,7 @@ From [pub.dev](https://pub.dev/packages/telybot):
 
 ```yaml
 dependencies:
-  telybot: ^2.0.0
+  telybot: ^2.1.0
 ```
 
 To build against an unreleased commit instead, point at this repository — the
@@ -121,7 +121,7 @@ can see, and the chat then counts as off screen for `hasUnreadReply`.
 TelyBot.setVisitor(name: user.name, phone: user.phone, email: user.email); // any of them
 
 // Proven, not just offered: a JWT your server signed with the bot's identity secret
-// (Business → Connections → Verified visitors), sub = the customer's id, exp within thirty days.
+// (Your bot → Actions → Security → Verified visitors), sub = the customer's id, exp within thirty days.
 TelyBot.setUser(tokenFromYourServer);
 TelyBot.clearUser(); // on sign-out
 TelyBot.clearVisitor();                                                     // on sign-out
@@ -183,10 +183,13 @@ scheme + host + port as a link out of the chat, so a `baseUrl` that redirects
 across origins (apex → `www.`, for instance) will be blocked rather than
 followed.
 
-An `http://` base URL is accepted here but blocked by both platforms: Android
+An `http://` base URL is accepted only for a server on your own network —
+localhost, a `.local` name, or a loopback, private or link-local address
+such as the emulator's `10.0.2.2` — and refused at init for any other host
+(2.1.0). Even then both platforms block it: Android
 refuses cleartext traffic from apps targeting API 28 and above, and iOS
 refuses it under App Transport Security. The chat will show its retry screen
-and never load. If you need a plain-HTTP staging server, the exemption is
+and never load. If you need a plain-HTTP local server, the exemption is
 yours to add and yours to keep out of a release build —
 `android:usesCleartextTraffic="true"` (or a `network_security_config`) on
 Android, an ATS exception in `Info.plist` on iOS. `https://` needs neither.

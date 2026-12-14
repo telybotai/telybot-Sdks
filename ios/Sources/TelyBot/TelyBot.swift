@@ -180,7 +180,7 @@ public enum TelyBot {
     }
 
     /// Your signed-in customer, PROVEN: a token your own server signed with the bot's
-    /// identity secret (Business → Connections → Verified visitors in the dashboard).
+    /// identity secret (Your bot → Actions → Security → Verified visitors in the dashboard).
     /// The chat then knows who it is talking to without asking, and an action can look
     /// up their own order. Unlike `setVisitor`, this is asserted to the server, which
     /// verifies it; a token that does not verify is ignored there and the chat goes on

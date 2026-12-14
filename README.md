@@ -9,12 +9,12 @@ Drop the Telybot bot into your app. One key, every platform.
 
 | Platform | Package | Status |
 |---|---|---|
-| Android | `com.telybot:telybot` | JitPack `com.github.telybotai:telybot-Sdks:v2.0.0` |
-| iOS | `TelyBot` (SPM / CocoaPods) | SPM from this repository at tag `v2.0.0` |
-| React Native | `@telybot/react-native` | npm `@telybot/react-native@2.0.0` |
-| Flutter | `telybot` | pub.dev `telybot ^2.0.0` |
-| Ionic / Capacitor | `@telybot/capacitor` | npm `@telybot/capacitor@2.0.0` |
-| WordPress | `telybot` plugin | source here (`wordpress/telybot/`, 2.0.0) |
+| Android | `com.telybot:telybot` | JitPack `com.github.telybotai:telybot-Sdks:v2.1.0` |
+| iOS | `TelyBot` (SPM / CocoaPods) | SPM from this repository at tag `v2.1.0` |
+| React Native | `@telybot/react-native` | npm `@telybot/react-native@2.1.0` |
+| Flutter | `telybot` | pub.dev `telybot ^2.1.0` |
+| Ionic / Capacitor | `@telybot/capacitor` | npm `@telybot/capacitor@2.1.0` |
+| WordPress | `telybot` plugin | source here (`wordpress/telybot/`, 2.1.0) |
 | Any website | `<script src="https://telybot.com/widget.js">` | shipped |
 
 Every one of these opens the same hosted chat page, so a change an owner makes

@@ -27,6 +27,10 @@ Every Telybot SDK is a thin wrapper around one hosted chat page:
 {baseUrl}/chat/{clientId}      baseUrl defaults to https://telybot.com
 ```
 
+A `baseUrl` must be `https://`; `http://` is accepted only for a server on your
+own network (localhost, a `.local` name, or a loopback, private or link-local
+address) and throws for any other host (2.1.0).
+
 There is no chat UI in this package. There is no native code in it either. The
 full-screen surface hands that URL to the system browser view
 (SFSafariViewController on iOS, Custom Tabs on Android) and the embedded surface
@@ -198,7 +202,7 @@ getEmbeddedWidget()?.setVisitor?.({ name: user.name, phone: user.phone, email: u
 getEmbeddedWidget()?.setVisitor?.({});   // on sign-out
 
 // Proven, not just offered: a JWT your server signed with the bot's identity secret
-// (Business → Connections → Verified visitors), sub = the customer's id, exp within thirty days.
+// (Your bot → Actions → Security → Verified visitors), sub = the customer's id, exp within thirty days.
 getEmbeddedWidget()?.identify?.(tokenFromYourServer);
 getEmbeddedWidget()?.identify?.('');   // on sign-out
 ```

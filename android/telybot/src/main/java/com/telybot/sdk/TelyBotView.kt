@@ -759,14 +759,34 @@ open class TelyBotView @JvmOverloads constructor(
         }
         if (isChatPage(uri)) return false
         if (startupRedirect) {
-            // A host that redirects (apex to www, http to https, a staging alias) during the first
-            // load, main frame only, so a link tapped later can never move the WebView off the chat.
-            Log.i(TelyBot.TAG, "Chat host redirected to ${uri.host}; following it in place.")
-            chatPage = uri
-            return false
+            // A host that redirects (apex to www, http to https) during the first load, main frame
+            // only, so a link tapped later can never move the WebView off the chat. Only to the
+            // configured host or its www. form, compared with the configured one (CONTRACT.md
+            // rule 2): anywhere else is not the chat page, and the bridge would be open to it.
+            if (isSameSite(uri)) {
+                Log.i(TelyBot.TAG, "Chat host redirected to ${uri.host}; following it in place.")
+                chatPage = uri
+                return false
+            }
+            Log.e(TelyBot.TAG, "Chat host redirected to ${uri.host}, which is not the configured host; not following it.")
+            showError(MSG_UNAVAILABLE)
+            return true
+        }
+        if (!TelyBot.isExternalScheme(uri.scheme)) {
+            Log.w(TelyBot.TAG, "A ${uri.scheme}: link was not opened (not a scheme the chat hands to the system).")
+            return true
         }
         openOutsideTheChat(uri)
         return true
+    }
+
+    /** The configured chat host or its www. form, either way round, over http(s). */
+    private fun isSameSite(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "https" && scheme != "http") return false
+        val host = uri.host?.lowercase() ?: return false
+        val chatHost = Uri.parse(chatUrl).host?.lowercase() ?: return false
+        return host == chatHost || host == "www.$chatHost" || "www.$host" == chatHost
     }
 
     private inner class ChatWebViewClient : WebViewClient() {

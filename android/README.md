@@ -15,7 +15,7 @@ taking your app down with it.
 
 ## Install
 
-Published on **JitPack**; `v2.0.0` resolves today (the repository is tagged, and JitPack builds
+Published on **JitPack**; `v2.1.0` resolves today (the repository is tagged, and JitPack builds
 the `android/` project from that tag):
 
 ```kotlin
@@ -28,16 +28,16 @@ dependencyResolutionManagement {
 }
 
 // app/build.gradle.kts
-implementation("com.github.telybotai:telybot-Sdks:v2.0.0")
+implementation("com.github.telybotai:telybot-Sdks:v2.1.0")
 ```
 
 To build against an unreleased commit instead, publish it locally from a clone:
 
 ```bash
-cd android && ./gradlew :telybot:publishToMavenLocal   # com.telybot:telybot:2.0.0
+cd android && ./gradlew :telybot:publishToMavenLocal   # com.telybot:telybot:2.1.0
 ```
 
-and add `mavenLocal()` to your repositories, with `implementation("com.telybot:telybot:2.0.0")`.
+and add `mavenLocal()` to your repositories, with `implementation("com.telybot:telybot:2.1.0")`.
 `com.telybot:telybot` on Maven Central is the intended long-term home; it is not there yet, and
 this README will say so until it is.
 
@@ -94,7 +94,7 @@ runs of spaces.
 TelyBot.setVisitor(name = user.name, phone = user.phone, email = user.email)   // any of them
 
 // Proven, not just offered: a JWT your server signed with the bot's identity secret
-// (Business → Connections → Verified visitors), sub = the customer's id, exp within thirty days.
+// (Your bot → Actions → Security → Verified visitors), sub = the customer's id, exp within thirty days.
 // The chat then knows who it is talking to, and an action can look up their own order.
 TelyBot.setUser(tokenFromYourServer)
 TelyBot.clearUser()   // on sign-out
@@ -181,8 +181,10 @@ Self-hosting or staging:
 TelyBot.init(this, "tb_live_9f4c2a10", "https://chat.mystore.in")
 ```
 
-Trailing slashes are trimmed. `http://` is accepted so a local server works; anything else is
-rejected.
+Trailing slashes are trimmed. `http://` is accepted only for a server on your own network
+(localhost, a `.local` name, or a loopback, private or link-local address such as the
+emulator's `10.0.2.2`), so a local server works; any other `http://` host, and any other scheme,
+is rejected (2.1.0).
 
 ### Two calls throw, on purpose
 
@@ -231,8 +233,10 @@ permission and reaches the gallery and the documents providers without one.
   nothing on the device can open shows a toast rather than doing nothing. Two things stay inside:
   an `<iframe>` in the page, which is part of the conversation rather than a replacement for it,
   and a redirect your own host performs while the chat is still loading (apex to `www`, `http` to
-  `https`, a staging alias), so a redirecting base URL does not end up opening the chat in
-  Chrome.
+  `https`), so a redirecting base URL does not end up opening the chat in Chrome. A redirect to
+  any other host during that first load shows the retry screen (2.1.0). Only `http`, `https`,
+  `mailto`, `tel`, `sms`, `whatsapp`, `upi`, `geo` and `maps` links are handed to the system;
+  any other scheme, `intent:` included, is not opened.
 * **The keyboard does not cover the input.** The Activity is `adjustResize`, and on Android 15+
   where the system forces apps edge-to-edge and ignores that, it pads for the IME insets itself.
 * **Safe areas are respected** — status bar, gesture bar and display cutout.
@@ -324,7 +328,7 @@ Stated plainly, because finding these out after shipping is worse:
 ```bash
 cd android
 ./gradlew :telybot:assembleRelease      # telybot/build/outputs/aar/
-./gradlew :telybot:publishToMavenLocal  # com.telybot:telybot:2.0.0
+./gradlew :telybot:publishToMavenLocal  # com.telybot:telybot:2.1.0
 ./gradlew :telybot:lintRelease          # kept at zero errors
 ```
 

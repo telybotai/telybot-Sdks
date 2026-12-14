@@ -381,10 +381,16 @@ final class TelyBotViewController: UIViewController {
     /// for it because the cancellation arrives as -999, which it must ignore. Gated on
     /// `.other` so a link tapped inside a live conversation can never move the sheet.
     private func isStartupRedirect(_ url: URL, _ action: WKNavigationAction) -> Bool {
-        guard !hasRenderedChat, action.navigationType == .other,
-              let host = url.host?.lowercased(),
-              let chatHost = chatURL.host?.lowercased() else { return false }
-        return host == chatHost || host == "www." + chatHost || "www." + host == chatHost
+        guard isFirstLoad(action), let host = url.host else { return false }
+        // Against the host the app was configured with, never one followed
+        // since: www.example.com must not lead on to www.www.example.com.
+        return TelyBotConfiguration.isSameSite(host, as: botConfiguration.chatURL)
+    }
+
+    /// A main-frame move the page did not ask for by a tap, before the chat has
+    /// rendered: the first load and its redirects.
+    private func isFirstLoad(_ action: WKNavigationAction) -> Bool {
+        !hasRenderedChat && action.navigationType == .other
     }
 
     @objc private func retryTapped() {
@@ -720,7 +726,13 @@ extension TelyBotViewController: WKNavigationDelegate {
         // to the system, which knows what to do with them.
         guard scheme == "http" || scheme == "https" else {
             decisionHandler(.cancel)
-            openOutsideTheChat(url)
+            // Only the schemes every Telybot SDK shares (CONTRACT.md rule 2):
+            // another app's deep link is not opened from an answer.
+            if let scheme = scheme, TelyBotConfiguration.isExternalScheme(scheme) {
+                openOutsideTheChat(url)
+            } else {
+                TelyBotLog.error("TelyBot: a \(scheme ?? "?"): link was not opened (not a scheme the chat hands to the system).")
+            }
             return
         }
 
@@ -741,6 +753,12 @@ extension TelyBotViewController: WKNavigationDelegate {
             TelyBotLog.error("TelyBot: the chat host redirected to \(url.host ?? "?"); following it in place.")
             chatURL = url
             decisionHandler(.allow)
+        } else if !isNewWindow && isFirstLoad(navigationAction) {
+            // A redirect to another host during the first load is not the chat
+            // page, and the bridge would be open to it: the load fails instead.
+            TelyBotLog.fault("TelyBot: the chat host redirected to \(url.host ?? "?"), which is not \(botConfiguration.chatURL.host ?? "?"); not following it.")
+            decisionHandler(.cancel)
+            showFailure()
         } else {
             decisionHandler(.cancel)
             openOutsideTheChat(url)

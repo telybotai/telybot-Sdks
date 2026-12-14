@@ -1,10 +1,18 @@
 # Changelog
 
-## Unreleased — 2.1.0
+## 2.1.0 — 2026-12-14
 
 * **`TelyBot.setUser(token)` / `clearUser()`.** Your signed-in customer, proven: a JWT your
-  server signed with the bot's identity secret (Business → Connections → Verified visitors).
+  server signed with the bot's identity secret (Your bot → Actions → Security → Verified visitors).
   Needs a Telybot server from 2026-10-25.
+* **`http://` only on your own network.** A `baseUrl` starting `http://` is now refused at init
+  unless it names localhost, a `.local` name, or a loopback, private or link-local address
+  (`10.0.2.2`, `192.168.x.x` and the like). Any other server must be `https://`: plain http in a
+  released app carries your customers' messages in the clear.
+* **Only the shared link schemes leave the chat.** `http`, `https`, `mailto`, `tel`, `sms`,
+  `whatsapp`, `upi`, `geo` and `maps` are handed to the system as before; any other scheme in a
+  chat answer (another app's deep link) is no longer opened, and is not passed to your
+  `onExternalLink` handler either.
 
 ## 2.0.0 — 2026-10-14
 

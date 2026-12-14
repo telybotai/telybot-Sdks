@@ -21,7 +21,7 @@ struct TelyBotConfiguration: Equatable {
     /// This package's version, as the chat page reads it in the User-Agent
     /// (`TelyBot/<version> (iOS)`). Kept equal to the podspec's by
     /// `tools/release.mjs`.
-    static let sdkVersion = "2.0.0"
+    static let sdkVersion = "2.1.0"
 
     let clientId: String
     let chatURL: URL
@@ -83,7 +83,42 @@ struct TelyBotConfiguration: Equatable {
         // navigation look foreign.
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
         guard let host = url.host, !host.isEmpty else { return nil }
+        // Plain http only for a server on the developer's own network: in a
+        // released app it would carry the customer's messages, and the bridge,
+        // in the clear (CONTRACT.md, "The URL every SDK opens").
+        if scheme == "http" && !isLocalHost(host) { return nil }
         return url
+    }
+
+    /// A host on the developer's own network: localhost, `.local`, loopback,
+    /// private and link-local addresses — the only hosts a plain `http://`
+    /// baseUrl may name. The same rule in every Telybot SDK.
+    static func isLocalHost(_ host: String) -> Bool {
+        var h = host.lowercased()
+        if h.hasPrefix("[") && h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }
+        if h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") { return true }
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count == 4, parts.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) {
+            let a = Int(parts[0]) ?? -1
+            let b = Int(parts[1]) ?? -1
+            return a == 127 || a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168) || (a == 169 && b == 254)
+        }
+        if h.contains(":") {
+            if h == "::1" { return true }
+            let first = h.split(separator: ":", omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            guard first.count >= 2, first.count <= 4, first.allSatisfy({ $0.isHexDigit }) else { return false }
+            if first.hasPrefix("fc") || first.hasPrefix("fd") { return true }
+            if first.count >= 3, first.hasPrefix("fe"), "89ab".contains(first[first.index(first.startIndex, offsetBy: 2)]) { return true }
+        }
+        return false
+    }
+
+    /// The configured chat host or its `www.` form, either way round: the only
+    /// hosts a redirect during the first load may lead to (CONTRACT.md rule 2).
+    static func isSameSite(_ host: String, as chatURL: URL) -> Bool {
+        guard let chatHost = chatURL.host?.lowercased() else { return false }
+        let h = host.lowercased()
+        return h == chatHost || h == "www." + chatHost || "www." + h == chatHost
     }
 
     // MARK: - Schemes
@@ -99,6 +134,17 @@ struct TelyBotConfiguration: Equatable {
     /// Kept here, next to the other rules, so `swift test` covers it without a
     /// simulator. The same set is `isInternalScheme` in the Flutter package.
     private static let internalSchemes: Set<String> = ["blob", "data", "javascript"]
+
+    /// The only schemes the chat ever hands to the system (CONTRACT.md rule 2),
+    /// the same list in every Telybot SDK. An allowlist, so a scheme nobody
+    /// vetted — another app's deep link — cannot arrive in an answer later and
+    /// launch an app: the answers are partly written from content this SDK
+    /// does not control.
+    private static let externalSchemes: Set<String> = ["http", "https", "mailto", "tel", "sms", "whatsapp", "upi", "geo", "maps"]
+
+    static func isExternalScheme(_ scheme: String) -> Bool {
+        externalSchemes.contains(scheme.lowercased())
+    }
 
     /// Whether `scheme` is the page's own machinery rather than somewhere a person
     /// could be taken. Such a navigation is blocked and nothing is handed to the host.
@@ -152,8 +198,9 @@ enum TelyBotConfigurationError: Error, CustomStringConvertible {
                 + "lowercase hex characters, for example tb_live_3f9a2c81. Copy it from Install in "
                 + "the Telybot dashboard (https://telybot.com/app/)."
         case .invalidBaseUrl(let value):
-            return "\"\(value)\" is not a usable baseUrl. It must be an absolute http or https URL "
-                + "with a host, for example https://telybot.com."
+            return "\"\(value)\" is not a usable baseUrl. It must be an absolute https URL with a "
+                + "host, for example https://telybot.com (http:// only for a server on your own network: "
+                + "localhost or a private address)."
         }
     }
 }

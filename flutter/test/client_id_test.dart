@@ -237,4 +237,81 @@ void main() {
       expect(isInternalScheme('upi'), isFalse);
     });
   });
+  group('isExternalScheme', () {
+    test('hands out only the schemes the contract lists', () {
+      for (final String ok in <String>[
+        'http',
+        'https',
+        'HTTPS',
+        'mailto',
+        'tel',
+        'sms',
+        'whatsapp',
+        'upi',
+        'geo',
+        'maps'
+      ]) {
+        expect(isExternalScheme(ok), isTrue, reason: ok);
+      }
+      for (final String no in <String>[
+        'intent',
+        'market',
+        'fb',
+        'myapp',
+        'file',
+        'content',
+        'javascript',
+        'data',
+        'about',
+        ''
+      ]) {
+        expect(isExternalScheme(no), isFalse, reason: no);
+      }
+    });
+  });
+
+  group('http:// only on the developer\'s own network', () {
+    const String id = 'tb_live_0123abcd';
+    bool accepts(String base) {
+      try {
+        buildChatUrl(clientId: id, baseUrl: base);
+        return true;
+      } on TelyBotConfigError {
+        return false;
+      }
+    }
+
+    test('local, private and link-local hosts may use http', () {
+      for (final String base in <String>[
+        'http://localhost:3000',
+        'http://dev.localhost',
+        'http://macbook.local:3000',
+        'http://127.0.0.1:3000',
+        'http://10.0.2.2:8080',
+        'http://172.16.0.4',
+        'http://172.31.255.1',
+        'http://192.168.1.5:3000',
+        'http://169.254.10.1',
+        'http://[::1]:3000',
+        'http://[fd12::1]',
+        'https://example.com',
+      ]) {
+        expect(accepts(base), isTrue, reason: base);
+      }
+    });
+
+    test('any other host must be https', () {
+      for (final String base in <String>[
+        'http://example.com',
+        'http://telybot.com',
+        'http://172.32.0.1',
+        'http://8.8.8.8',
+        'http://127.0.0.1.example.com',
+        'http://localhost.example.com',
+        'http://[2001:db8::1]',
+      ]) {
+        expect(accepts(base), isFalse, reason: base);
+      }
+    });
+  });
 }

@@ -158,7 +158,7 @@ object TelyBot {
 
     /**
      * Your signed-in customer, PROVEN: a token your own server signed with the bot's identity
-     * secret (Business → Connections → Verified visitors in the dashboard). The chat then knows who
+     * secret (Your bot → Actions → Security → Verified visitors in the dashboard). The chat then knows who
      * it is talking to without asking, and an action can look up their own order. Unlike
      * [setVisitor], this is asserted to the server, which verifies it; a token that does not
      * verify is ignored there and the chat goes on as a visitor's. The token travels in the URL's
@@ -255,6 +255,12 @@ object TelyBot {
         require(!parsed.host.isNullOrBlank()) {
             "TelyBot: baseUrl has no host. Got \"$baseUrl\"."
         }
+        // Plain http only for a server on the developer's own network: in a released app it would
+        // carry the customer's messages, and the bridge, in the clear (CONTRACT.md).
+        require(scheme == "https" || isLocalHost(parsed.host.orEmpty())) {
+            "TelyBot: http:// is only for a server on your own network (localhost, a private " +
+                "address). Use https://${parsed.host}. Got \"$baseUrl\"."
+        }
 
         chatUrl = "$root/chat/$clientId"
         TelyBotReplies.start(context, clientId, root)
@@ -315,6 +321,36 @@ object TelyBot {
     }
 
     internal fun chatUrlOrNull(): String? = chatUrl
+
+    /**
+     * A host on the developer's own network: localhost, `.local`, loopback, private and link-local
+     * addresses - the only hosts a plain `http://` baseUrl may name. The same rule in every
+     * Telybot SDK (CONTRACT.md).
+     */
+    internal fun isLocalHost(host: String): Boolean {
+        val h = host.lowercase().removePrefix("[").removeSuffix("]")
+        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true
+        val v4 = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\$").find(h)
+        if (v4 != null) {
+            val a = v4.groupValues[1].toInt()
+            val b = v4.groupValues[2].toInt()
+            return a == 127 || a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168) ||
+                (a == 169 && b == 254)
+        }
+        if (':' in h) {
+            return h == "::1" || Regex("^f[cd][0-9a-f]{0,2}:").containsMatchIn(h) ||
+                Regex("^fe[89ab][0-9a-f]?:").containsMatchIn(h)
+        }
+        return false
+    }
+
+    /**
+     * The only schemes the chat ever hands to the system (CONTRACT.md rule 2), the same list in
+     * every Telybot SDK. An allowlist: on Android an `intent:` names an arbitrary component, and
+     * the chat's answers are partly written from content this SDK does not control.
+     */
+    internal fun isExternalScheme(scheme: String?): Boolean =
+        scheme?.lowercase() in setOf("http", "https", "mailto", "tel", "sms", "whatsapp", "upi", "geo", "maps")
 
     /**
      * @param restored the screen is being rebuilt (a configuration change, or after process death)

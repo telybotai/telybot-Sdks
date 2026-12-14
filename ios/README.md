@@ -32,7 +32,7 @@ Or in a `Package.swift` (the package identity is the repository name in lowercas
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/telybotai/telybot-Sdks", from: "2.0.0")
+    .package(url: "https://github.com/telybotai/telybot-Sdks", from: "2.1.0")
 ],
 targets: [
     .target(name: "YourApp", dependencies: [.product(name: "TelyBot", package: "telybot-sdks")])
@@ -45,7 +45,7 @@ Working inside this monorepo, point at the repo root (that is where the manifest
 ### CocoaPods
 
 ```ruby
-pod 'TelyBot', :podspec => 'https://raw.githubusercontent.com/telybotai/telybot-Sdks/v2.0.0/TelyBot.podspec'
+pod 'TelyBot', :podspec => 'https://raw.githubusercontent.com/telybotai/telybot-Sdks/v2.1.0/TelyBot.podspec'
 ```
 
 Pointing at the podspec by URL works whether or not the pod is on CocoaPods trunk. Pin it to a
@@ -92,7 +92,7 @@ as one line: the chat joins lines and collapses runs of spaces.
 TelyBot.setVisitor(name: user.name, phone: user.phone, email: user.email)  // any of them
 
 // Proven, not just offered: a JWT your server signed with the bot's identity secret
-// (Business → Connections → Verified visitors), sub = the customer's id, exp within thirty days.
+// (Your bot → Actions → Security → Verified visitors), sub = the customer's id, exp within thirty days.
 TelyBot.setUser(tokenFromYourServer)
 TelyBot.clearUser()   // on sign-out
 TelyBot.clearVisitor()                                                      // on sign-out
@@ -167,13 +167,16 @@ TelyBot.initialize(clientId: "tb_live_3f9a2c81", baseUrl: "https://chat.yourcomp
 
 For self-hosting and staging. A path is kept, so `https://yourcompany.in/support`
 becomes `https://yourcompany.in/support/chat/tb_live_…`. A plain `http://` base is
-accepted for a machine on your desk, but App Transport Security will block the load
-unless your app's `Info.plist` allows that host.
+accepted only for a machine on your own network (localhost, a `.local` name, or a
+loopback, private or link-local address) and refused for any other host (2.1.0); even
+then App Transport Security will block the load unless your app's `Info.plist` allows
+that host.
 
-A base that redirects on its own host — `http` to `https`, apex to `www.`, a staging
-alias — is followed while the chat is first loading, and the redirected address becomes
-the chat's own. A redirect to any other host is treated like a link and opens in Safari,
-so point `baseUrl` at the final origin.
+A base that redirects to its own host or its `www.` form — `http` to `https`, apex to
+`www.` — is followed while the chat is first loading, and the redirected address becomes
+the chat's own. A redirect to any other host shows the retry screen (2.1.0), so point
+`baseUrl` at the final origin. Only `http`, `https`, `mailto`, `tel`, `sms`, `whatsapp`,
+`upi`, `geo` and `maps` links are handed to the system; any other scheme is not opened.
 
 ### Theme
 

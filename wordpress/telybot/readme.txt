@@ -4,7 +4,7 @@ Tags: chatbot, live chat, customer support, ai, assistant
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.0.0
+Stable tag: 2.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -207,6 +207,10 @@ Both options this plugin owns — your client id and the credit-link setting —
 are removed, on every site of a network install. Nothing else is stored.
 
 == Changelog ==
+
+= 2.1.0 =
+* No change to the plugin: its version moves with the Telybot app SDKs. The chat it adds is
+  served by Telybot, so fixes to the chat reach your site without updating the plugin.
 
 = 2.0.0 =
 * Client ids start with `tb_live_`. Every key was renamed on the server (its random part

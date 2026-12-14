@@ -615,6 +615,13 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
       // nothing handed to the host and nothing copied.
       return NavigationDecision.prevent;
     }
+    if (!isExternalScheme(target.scheme)) {
+      // Another app's deep link, an `intent:`: not on the list every Telybot
+      // SDK shares (CONTRACT.md rule 2), so nothing is opened — not even
+      // through the host's own link handler.
+      debugPrint('TelyBot: a ${target.scheme}: link was not opened (not a scheme the chat hands to the system).');
+      return NavigationDecision.prevent;
+    }
 
     // Everything else would navigate the customer's conversation away with no
     // route back to it, so it never happens in this WebView.

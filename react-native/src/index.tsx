@@ -38,7 +38,7 @@ export type {TelyBotReplies, TelyBotRepliesOptions, TelyBotStorage, TelyBotVisit
 const DEFAULT_BASE_URL = 'https://telybot.com';
 
 /** This package's version — `version` in package.json, which the suite holds it to. */
-const SDK_VERSION = '2.0.0';
+const SDK_VERSION = '2.1.0';
 
 /** The shape the platform issues. Kept identical to the server's own check. */
 const CLIENT_ID = /^tb_live_[0-9a-f]{8,48}$/;
@@ -59,6 +59,25 @@ const CLIENT_ID = /^tb_live_[0-9a-f]{8,48}$/;
  * generated from content this SDK does not control.
  */
 const EXTERNAL_SCHEME = /^(https?|mailto|tel|sms|whatsapp|upi|geo|maps):/i;
+
+/**
+ * A host on the developer's own network: the only kind a plain `http://`
+ * baseUrl may name (CONTRACT.md, "The URL every SDK opens"). Anything else in
+ * a released app would carry the customer's messages in the clear.
+ */
+export function isLocalHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  }
+  if (h.includes(':')) {
+    return h === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h);
+  }
+  return false;
+}
 
 /**
  * True for an id the chat page will actually accept. Exported so an app that
@@ -108,6 +127,16 @@ export function buildChatUrl(clientId: string, baseUrl: string = DEFAULT_BASE_UR
         JSON.stringify(baseUrl) +
         '. Expected an absolute http(s) URL — an origin, optionally with a path prefix, and no query string or #fragment — such as ' +
         DEFAULT_BASE_URL +
+        '.',
+    );
+  }
+  const host = /^https?:\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^:/?#]*)/i.exec(base)?.[1] ?? '';
+  if (/^http:/i.test(base) && !isLocalHost(host)) {
+    throw new Error(
+      '[TelyBot] Invalid baseUrl ' +
+        JSON.stringify(baseUrl) +
+        '. http:// is only for a server on your own network (localhost, a private address); use https:// for ' +
+        host +
         '.',
     );
   }
@@ -185,7 +214,7 @@ export interface TelyBotProps {
   visitor?: TelyBotVisitor;
   /**
    * Optional: your signed-in customer, PROVEN — a JWT your own server signed
-   * with the bot's identity secret (Business → Connections → Verified
+   * with the bot's identity secret (Your bot → Actions → Security → Verified
    * visitors), `sub` = their id in your system, `exp` within thirty days. The
    * chat then knows who it is talking to without asking, and an action can
    * look up their own order. A token that does not verify is ignored by the

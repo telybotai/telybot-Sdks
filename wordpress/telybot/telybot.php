@@ -3,7 +3,7 @@
  * Plugin Name:       Telybot
  * Plugin URI:        https://telybot.com/
  * Description:       Adds your Telybot chat assistant to your site. Paste your client id under Settings &rarr; Telybot; the greeting, colours and answers all come from your Telybot dashboard.
- * Version:           2.0.0
+ * Version:           2.1.0
  * Requires at least: 5.6
  * Requires PHP:      7.4
  * Author:            Telybot

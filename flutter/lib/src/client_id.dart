@@ -64,12 +64,21 @@ Uri normalizeBaseUrl(String baseUrl) {
   }
   if (parsed.scheme != 'https' && parsed.scheme != 'http') {
     throw TelyBotConfigError(
-      'baseUrl must start with https:// (http:// is allowed for local and '
-      'staging servers only). Got: "$baseUrl".',
+      'baseUrl must start with https:// (http:// is allowed for a server on '
+      'your own network only). Got: "$baseUrl".',
     );
   }
   if (parsed.host.isEmpty) {
     throw TelyBotConfigError('baseUrl has no host: "$baseUrl".');
+  }
+  // Plain http only for a server on the developer's own network: in a
+  // released app it would carry the customer's messages in the clear
+  // (CONTRACT.md, "The URL every SDK opens").
+  if (parsed.scheme == 'http' && !isLocalHost(parsed.host)) {
+    throw TelyBotConfigError(
+      'baseUrl: http:// is only for a server on your own network (localhost, '
+      'a private address). Use https://${parsed.host}. Got: "$baseUrl".',
+    );
   }
   if (parsed.hasQuery || parsed.hasFragment) {
     throw TelyBotConfigError(
@@ -147,4 +156,38 @@ bool staysInChat(Uri candidate, Uri chatUrl) {
 bool isInternalScheme(String scheme) {
   const Set<String> internal = <String>{'about', 'blob', 'data', 'javascript'};
   return internal.contains(scheme.toLowerCase());
+}
+
+/// A host on the developer's own network: localhost, `.local`, loopback,
+/// private and link-local addresses — the only hosts a plain `http://`
+/// baseUrl may name. The same rule in every Telybot SDK (CONTRACT.md).
+bool isLocalHost(String host) {
+  String h = host.toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) {
+    h = h.substring(1, h.length - 1);
+  }
+  if (h == 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) {
+    return true;
+  }
+  final RegExpMatch? v4 = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$').firstMatch(h);
+  if (v4 != null) {
+    final int a = int.parse(v4.group(1)!);
+    final int b = int.parse(v4.group(2)!);
+    return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254);
+  }
+  if (h.contains(':')) {
+    return h == '::1' || RegExp(r'^f[cd][0-9a-f]{0,2}:').hasMatch(h) || RegExp(r'^fe[89ab][0-9a-f]?:').hasMatch(h);
+  }
+  return false;
+}
+
+/// The only schemes the chat ever hands to the system (CONTRACT.md rule 2).
+///
+/// An allowlist, so a scheme nobody vetted — another app's deep link, an
+/// Android `intent:` — cannot arrive in an answer later and launch an app:
+/// the chat's answers are partly written from content this SDK does not
+/// control. `upi` is there because the chat does show payment links.
+bool isExternalScheme(String scheme) {
+  const Set<String> external = <String>{'http', 'https', 'mailto', 'tel', 'sms', 'whatsapp', 'upi', 'geo', 'maps'};
+  return external.contains(scheme.toLowerCase());
 }

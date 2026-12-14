@@ -25,6 +25,14 @@ WebView" after shipping has been misled; one who is told up front can decide.
 * `clientId` looks like `tb_live_` followed by 8–48 hex characters
 * an id that does not match that shape must fail loudly at init, not open a
   404 page in front of a customer
+* `http://` is accepted only for a machine on the developer's own network:
+  `localhost` and `*.localhost`, `*.local`, loopback (`127.0.0.0/8`, `::1`),
+  private ranges (`10.0.0.0/8` — which includes the Android emulator's
+  `10.0.2.2` — `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) and link-local
+  (`169.254.0.0/16`, `fe80::/10`). Any other host must be `https://`: a
+  plain-http chat in a released app carries the customer's messages, and the
+  native bridge, over a network anyone on it can read and change. Refused at
+  init like a bad client id (2.1.0).
 
 Inside an app the page keeps a conversation for 24 hours and makes no visitor
 id; on a website a conversation lasts one browser tab. The page tells the two
@@ -45,7 +53,7 @@ new conversation.
 | embed | the chat as a view of the host's own screen: Android `TelyBotView`, iOS `makeChatViewController` / SwiftUI `TelyBotView`, React Native `<TelyBotChat />`, Flutter `TelyBotChat`, Ionic `embedWidget()` (0.2.0) |
 | show / dismiss callbacks | where the platform has no way to tell otherwise: Android `TelyBot.listener`, iOS `onShow` / `onDismiss` (0.2.0) |
 | visitor | the host's signed-in customer, offered — never sent — in the chat's forms: `setVisitor(name?, phone?, email?)` / `clearVisitor()` on Android, iOS and Flutter; React Native's `visitor` prop; Ionic's embedded widget's `setVisitor` — not its full screen, which is the system browser (0.2.0) |
-| user | the host's signed-in customer, PROVEN: a JWT the host's server signed with the bot's identity secret (Business → Connections → Verified visitors): `setUser(token)` / `clearUser()` on Android, iOS and Flutter; React Native's `userToken` prop; Ionic's embedded widget's `identify` — not its full screen (2.1.0) |
+| user | the host's signed-in customer, PROVEN: a JWT the host's server signed with the bot's identity secret (Your bot → Actions → Security → Verified visitors): `setUser(token)` / `clearUser()` on Android, iOS and Flutter; React Native's `userToken` prop; Ionic's embedded widget's `identify` — not its full screen (2.1.0) |
 | replies | a person's reply the chat has not shown yet (rule 11): `hasUnreadReply`, `onReply`, `checkForReplies()` on Android, iOS and Flutter; React Native's `useTelyBotReplies` (0.2.0) |
 
 A question is never sent for the customer: it is put in the composer and
@@ -118,6 +126,23 @@ only these names.
    link ("Powered by Telybot"). If it navigates the WebView, the customer's
    conversation is replaced by a marketing site with no way back. Every
    navigation to a different origin goes to the system browser.
+
+   Only these schemes are ever handed to the system, on every platform:
+   `http`, `https`, `mailto`, `tel`, `sms`, `whatsapp`, `upi`, `geo`, `maps`.
+   The chat makes `http(s)` and `tel:` links itself; the others are how an
+   owner's own answers reach a shop (a payment link, a map). Anything else —
+   another app's deep link, Android's `intent:` — is blocked and nothing is
+   opened: the chat's answers are partly written from content no SDK
+   controls, and a scheme nobody vetted must not launch an app. `blob:`,
+   `data:` and `javascript:` are the page talking to itself and are blocked
+   silently (2.1.0).
+
+   While the chat first loads, a redirect is followed in place only to the
+   configured host or its `www.` form (`telybot.com` ↔ `www.telybot.com`),
+   always compared with the host the app was configured with, never with
+   one followed since. A redirect anywhere else is not the chat page — the
+   native bridge would be open to it — so the load fails with the retry
+   screen (2.1.0).
 3. **The keyboard must not cover the input.** This is the single most common
    WebView chat defect. The shell makes the WebView END at the keyboard's top
    edge, so the page simply has less room: Android through `adjustResize` on

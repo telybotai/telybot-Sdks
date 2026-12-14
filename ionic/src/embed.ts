@@ -63,7 +63,7 @@ export interface EmbeddedWidget {
   setVisitor?(details: TelyBotVisitor | null): boolean;
   /**
    * Your signed-in customer, PROVEN: a JWT your own server signed with the
-   * bot's identity secret (Business → Connections → Verified visitors), `sub`
+   * bot's identity secret (Your bot → Actions → Security → Verified visitors), `sub`
    * = their id in your system, `exp` within thirty days; true when it was
    * taken. `''` or null forgets it. Absent on a widget older than October
    * 2026. Embedded widget only: the full-screen `TelyBot.open()` would keep

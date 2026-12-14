@@ -42,6 +42,25 @@ export function assertClientId(clientId: string): string {
 }
 
 /**
+ * A host on the developer's own network: localhost, `.local`, loopback,
+ * private and link-local addresses. The same rule in every Telybot SDK.
+ */
+export function isLocalHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  }
+  if (h.includes(':')) {
+    return h === '::1' || /^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h);
+  }
+  return false;
+}
+
+/**
  * Trims a trailing slash so callers can pass either form, and refuses
  * anything that is not http(s).
  *
@@ -65,6 +84,15 @@ export function normaliseBaseUrl(baseUrl?: string): string {
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error(`[TelyBot] baseUrl "${raw}" must be http or https.`);
+  }
+  // Plain http only for a server on the developer's own network: in a
+  // released app it would carry the customer's messages in the clear
+  // (CONTRACT.md, "The URL every SDK opens").
+  if (parsed.protocol === 'http:' && !isLocalHost(parsed.hostname)) {
+    throw new Error(
+      `[TelyBot] baseUrl "${raw}": http:// is only for a server on your own ` +
+        `network (localhost, a private address). Use https://${parsed.host}.`,
+    );
   }
   // A query or a #fragment is refused rather than tolerated: both callers
   // append a path (`/chat/{id}`, `/widget.js`), so "https://host?x=1" would
