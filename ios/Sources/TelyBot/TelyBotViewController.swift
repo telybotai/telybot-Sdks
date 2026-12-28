@@ -27,10 +27,10 @@ private final class TelyBotScriptMessageProxy: NSObject, WKScriptMessageHandler 
 /// close bar), or embedded in one of the host's screens (`TelyBot.makeChatViewController`,
 /// SwiftUI's `TelyBotView`), where the screen around it owns the way out.
 ///
-/// Internal on purpose: the public surface hands it out as a plain `UIViewController`,
-/// so this stays free to change.
+/// Internal on purpose: the public surface hands it out as a plain `UIViewController`
+/// (and `TelyBotChatControlling`), so this stays free to change.
 @available(iOSApplicationExtension, unavailable)
-final class TelyBotViewController: UIViewController {
+final class TelyBotViewController: UIViewController, TelyBotChatControlling {
 
     private let botConfiguration: TelyBotConfiguration
 
@@ -56,17 +56,31 @@ final class TelyBotViewController: UIViewController {
     private var hasRenderedChat = false
 
     /// The start (question, visitor) has reached a page that rendered. Every load after
-    /// that — Retry, a terminated web content process — takes the plain chat URL: the
-    /// same URL plus a #fragment is a same-document jump that loads nothing, and a
-    /// question the customer already sent must not come back into the box.
+    /// that — Retry, a terminated web content process — carries neither: a question the
+    /// customer already sent must not come back into the box. It still carries the user
+    /// token (`TelyBotRules.laterLoadURL`).
     private var startDelivered = false
     private var loadAttempted = false
+    private var laterLoads = 0
+
+    /// When the web content process last died.
+    private var lastTermination: Date?
 
     /// `onDidDismiss` is called once, whichever route the sheet left by.
     private var dismissReported = false
 
-    /// On screen as far as the reply check knows (`TelyBotReplies`).
+    /// On screen as far as the reply check knows (`TelyBotReplies`): appeared, and
+    /// `active`.
     private var countedOnScreen = false
+    private var appeared = false
+
+    /// See `TelyBotChatControlling.active`.
+    var active = true {
+        didSet { updateOnScreen() }
+    }
+
+    /// The owner's accent, once the page has announced it.
+    private var accent: UIColor?
 
     /// Posted on the main queue when `TelyBot.setVisitor` changes the details.
     static let visitorChanged = Notification.Name("com.telybot.sdk.visitorChanged")
@@ -119,6 +133,14 @@ final class TelyBotViewController: UIViewController {
         webView.evaluateJavaScript(
             "(function(){try{window.TelyBot&&window.TelyBot.prefill&&window.TelyBot.prefill(\(literal));}catch(e){}})()"
         )
+    }
+
+    /// See `TelyBotChatControlling.reload()`. Before the view has loaded there is
+    /// nothing to load again: `viewDidLoad` does the first load.
+    func reload() {
+        guard isViewLoaded else { return }
+        hasRenderedChat = false
+        load()
     }
 
     @available(*, unavailable)
@@ -200,6 +222,31 @@ final class TelyBotViewController: UIViewController {
     private static let closeBarHeight: CGFloat = 52
 
     private lazy var failureView: UIView = makeFailureView()
+
+    /// Which failure it was; the underlying error goes to the log, not to the screen:
+    /// "The request timed out" is not something a customer in a shop can act on.
+    private lazy var failureMessage: UILabel = {
+        let message = UILabel()
+        message.font = .preferredFont(forTextStyle: .body)
+        message.adjustsFontForContentSizeCategory = true
+        message.textAlignment = .center
+        message.numberOfLines = 0
+        return message
+    }()
+
+    private lazy var retryButton: UIButton = {
+        let retry = UIButton(type: .system)
+        retry.setTitle("Try again", for: .normal)
+        retry.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        retry.titleLabel?.adjustsFontForContentSizeCategory = true
+        retry.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
+        retry.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        retry.tintColor = accent
+        return retry
+    }()
+
+    /// The notice over the chat when no app can open a link.
+    private weak var notice: UIView?
 
     /// The web view's bottom edge, moved up to the keyboard's top while it is on
     /// screen (see `keyboardFrameWillChange`).
@@ -299,23 +346,30 @@ final class TelyBotViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if !countedOnScreen {
-            countedOnScreen = true
-            TelyBotReplies.shared.chatAppeared()
-        }
+        appeared = true
+        updateOnScreen()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if countedOnScreen {
-            countedOnScreen = false
-            TelyBotReplies.shared.chatWentAway()
-        }
+        appeared = false
+        updateOnScreen()
         // Gone for good, by any route: our close button, `TelyBot.dismiss()`, a swipe,
         // or the host dismissing this sheet — or the screen it sits on — itself. A
         // screen merely covered by another (a full-screen picker) is still presented.
         let presenterGone = presentingViewController == nil || presentingViewController?.isBeingDismissed == true
         if isBeingDismissed || presenterGone { reportDismissed() }
+    }
+
+    private func updateOnScreen() {
+        let now = appeared && active
+        guard now != countedOnScreen else { return }
+        countedOnScreen = now
+        if now {
+            TelyBotReplies.shared.chatAppeared(rendered: hasRenderedChat)
+        } else {
+            TelyBotReplies.shared.chatWentAway()
+        }
     }
 
     fileprivate func reportDismissed() {
@@ -349,7 +403,13 @@ final class TelyBotViewController: UIViewController {
             // time, once the page is up.
             pendingPrefill = question
         }
-        let url = loadAttempted || startDelivered ? botConfiguration.chatURL : urlWithStart()
+        let url: URL
+        if loadAttempted || startDelivered {
+            laterLoads += 1
+            url = TelyBotRules.laterLoadURL(botConfiguration.chatURL, userToken: TelyBot.userToken, count: laterLoads)
+        } else {
+            url = urlWithStart()
+        }
         loadAttempted = true
         webView.load(URLRequest(url: url))
     }
@@ -358,9 +418,7 @@ final class TelyBotViewController: UIViewController {
     /// `TelyBot.setVisitor`'s details. The page reads it as it loads and takes it off
     /// the address. A fragment never reaches a server.
     private func urlWithStart() -> URL {
-        var allowed = CharacterSet.urlFragmentAllowed
-        allowed.remove(charactersIn: "&=+#")
-        let encode: (String) -> String = { $0.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+        let encode = TelyBotRules.fragmentEncoded
         var items: [String] = []
         if let question = question { items.append("q=" + encode(question)) }
         if let visitor = TelyBot.visitor { items += visitor.fragmentItems(encode: encode) }
@@ -373,18 +431,19 @@ final class TelyBotViewController: UIViewController {
         return parts.url ?? botConfiguration.chatURL
     }
 
-    /// A startup redirect is followed only while the first load is still in flight and
-    /// only when it stays on the chat's own host (or moves between apex and `www.`).
+    /// A startup redirect is followed only while a load is still in flight and only when
+    /// it stays on the chat's own host (or moves between apex and `www.`), without
+    /// dropping to plain http or changing the port.
     /// Mirrors `startupRedirect` in the Android SDK: a base URL that redirects would
     /// otherwise have its own chat thrown into Safari before it ever rendered, leaving
     /// a stopped spinner and an empty sheet behind — `handle(_:)` cannot show a retry
     /// for it because the cancellation arrives as -999, which it must ignore. Gated on
     /// `.other` so a link tapped inside a live conversation can never move the sheet.
     private func isStartupRedirect(_ url: URL, _ action: WKNavigationAction) -> Bool {
-        guard isFirstLoad(action), let host = url.host else { return false }
-        // Against the host the app was configured with, never one followed
+        guard isFirstLoad(action) else { return false }
+        // Against the URL the app was configured with, never one followed
         // since: www.example.com must not lead on to www.www.example.com.
-        return TelyBotConfiguration.isSameSite(host, as: botConfiguration.chatURL)
+        return TelyBotRules.followsStartupRedirect(from: botConfiguration.chatURL, to: url)
     }
 
     /// A main-frame move the page did not ask for by a tap, before the chat has
@@ -403,8 +462,9 @@ final class TelyBotViewController: UIViewController {
         onCloseRequested?()
     }
 
-    private func showFailure() {
+    private func showFailure(_ failure: TelyBotFailure) {
         activityIndicator.stopAnimating()
+        failureMessage.text = failure.message
         failureView.isHidden = false
     }
 
@@ -423,8 +483,9 @@ final class TelyBotViewController: UIViewController {
 
         // A sub-resource that fails after the chat is up (an image, a request an
         // on-device content blocker ate) must not take the transcript down with it.
-        guard !hasRenderedChat else { return }
-        showFailure()
+        // A navigation this controller refused has already said why.
+        guard !hasRenderedChat, failureView.isHidden else { return }
+        showFailure(TelyBotFailure.forLoadError(domain: nsError.domain, code: nsError.code))
     }
 
     // MARK: - Theme
@@ -447,6 +508,11 @@ final class TelyBotViewController: UIViewController {
     /// down (rule 6).
     fileprivate func receive(scriptMessage message: WKScriptMessage) {
         guard message.name == Self.scriptMessageHandlerName else { return }
+        // Only the chat page itself: not a frame inside it, not another origin.
+        let origin = message.frameInfo.securityOrigin
+        guard message.frameInfo.isMainFrame,
+              TelyBotRules.isChatOrigin(scheme: origin.protocol, host: origin.host, port: origin.port, chatURL: chatURL)
+        else { return }
 
         // WebKit hands a JS string through as `String` and a JS object as a dictionary;
         // the page sends a string, but accept both so a future page that posts the
@@ -473,15 +539,16 @@ final class TelyBotViewController: UIViewController {
             return
         }
 
-        guard let theme = payload, kind == "theme" else { return }
+        guard let theme = payload, kind == "theme",
+              let appearance = TelyBotRules.appearance(mode: theme["mode"] as? String, setting: theme["setting"] as? String)
+        else { return }
 
-        let style: UIUserInterfaceStyle
-        switch theme["mode"] as? String {
-        case "dark": style = .dark
-        case "light": style = .light
-        default: return
+        switch appearance {
+        case .device: apply(.unspecified)
+        case .light: apply(.light)
+        case .dark: apply(.dark)
         }
-        apply(style)
+        applyAccent(TelyBotRules.accent(theme["accent"] as? String))
     }
 
     /// One switch flips the whole chrome: `overrideUserInterfaceStyle` re-resolves
@@ -494,6 +561,18 @@ final class TelyBotViewController: UIViewController {
         guard overrideUserInterfaceStyle != style else { return }
         overrideUserInterfaceStyle = style
         setNeedsStatusBarAppearanceUpdate()
+    }
+
+    /// The spinner and the retry button carry the owner's accent, as the page's own
+    /// send button does.
+    private func applyAccent(_ rgb: UInt32?) {
+        accent = rgb.map {
+            UIColor(red: CGFloat(($0 >> 16) & 0xff) / 255.0,
+                    green: CGFloat(($0 >> 8) & 0xff) / 255.0,
+                    blue: CGFloat($0 & 0xff) / 255.0, alpha: 1)
+        }
+        activityIndicator.color = accent
+        retryButton.tintColor = accent
     }
 
     // MARK: - Keyboard
@@ -532,7 +611,10 @@ final class TelyBotViewController: UIViewController {
         // origin — not in Stage Manager, Slide Over or Split View on an iPad.
         guard let screen = view.window?.windowScene?.screen else { return }
         let keyboardFrame = view.convert(endFrame, from: screen.coordinateSpace)
-        let overlap = max(0, view.bounds.maxY - keyboardFrame.minY)
+        // An iPad's floating or undocked keyboard does not reach the bottom of the
+        // screen: it lies over the chat, and there is no edge to end the page at.
+        let docked = endFrame.maxY >= screen.bounds.maxY - 1
+        let overlap = docked ? max(0, view.bounds.maxY - keyboardFrame.minY) : 0
         setKeyboardOverlap(overlap, notification: notification)
     }
 
@@ -631,35 +713,10 @@ final class TelyBotViewController: UIViewController {
         container.isHidden = true
         container.translatesAutoresizingMaskIntoConstraints = false
 
-        let title = UILabel()
-        title.text = "Chat didn't load"
-        title.font = .preferredFont(forTextStyle: .headline)
-        title.adjustsFontForContentSizeCategory = true
-        title.textAlignment = .center
-        title.numberOfLines = 0
-
-        let message = UILabel()
-        // The underlying error goes to the log, not to the screen: "The request timed
-        // out" is not something a customer in a shop can act on.
-        message.text = "Check your connection and try again."
-        message.font = .preferredFont(forTextStyle: .subheadline)
-        message.adjustsFontForContentSizeCategory = true
-        message.textColor = .secondaryLabel
-        message.textAlignment = .center
-        message.numberOfLines = 0
-
-        let retry = UIButton(type: .system)
-        retry.setTitle("Try again", for: .normal)
-        retry.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        retry.titleLabel?.adjustsFontForContentSizeCategory = true
-        retry.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
-        retry.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-
-        let stack = UIStackView(arrangedSubviews: [title, message, retry])
+        let stack = UIStackView(arrangedSubviews: [failureMessage, retryButton])
         stack.axis = .vertical
         stack.alignment = .fill
-        stack.spacing = 12
-        stack.setCustomSpacing(20, after: message)
+        stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stack)
 
@@ -754,11 +811,12 @@ extension TelyBotViewController: WKNavigationDelegate {
             chatURL = url
             decisionHandler(.allow)
         } else if !isNewWindow && isFirstLoad(navigationAction) {
-            // A redirect to another host during the first load is not the chat
-            // page, and the bridge would be open to it: the load fails instead.
-            TelyBotLog.fault("TelyBot: the chat host redirected to \(url.host ?? "?"), which is not \(botConfiguration.chatURL.host ?? "?"); not following it.")
+            // A redirect to another host (or down to plain http, or to another port)
+            // while loading is not the chat page, and the bridge would be open to it:
+            // the load fails instead.
+            TelyBotLog.fault("TelyBot: the chat redirected to \(TelyBotRules.loggable(url)), which is not the configured \(TelyBotRules.loggable(botConfiguration.chatURL)); not following it.")
             decisionHandler(.cancel)
-            showFailure()
+            showFailure(.unavailable)
         } else {
             decisionHandler(.cancel)
             openOutsideTheChat(url)
@@ -770,12 +828,15 @@ extension TelyBotViewController: WKNavigationDelegate {
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
         // A well-formed client id that the platform does not know still passes
         // validation, so the only signal is the status code. Log it loudly for the
-        // developer and let the server's own page render: it says what is wrong, and a
-        // "Try again" button would be a lie — retrying a 404 gets another 404.
+        // developer and refuse the error page: before the chat has rendered the retry
+        // screen takes its place (as on Android), and after it the conversation stays.
         if navigationResponse.isForMainFrame,
            let http = navigationResponse.response as? HTTPURLResponse,
            http.statusCode >= 400 {
-            TelyBotLog.fault("TelyBot: \(botConfiguration.chatURL.absoluteString) returned HTTP \(http.statusCode). Check the client id in Install in the Telybot dashboard.")
+            TelyBotLog.fault("TelyBot: \(TelyBotRules.loggable(botConfiguration.chatURL)) returned HTTP \(http.statusCode) for the chat page. A 404 usually means a wrong client id: check it under Install in the Telybot dashboard.")
+            decisionHandler(.cancel)
+            if !hasRenderedChat { showFailure(.unavailable) }
+            return
         }
         decisionHandler(.allow)
     }
@@ -788,6 +849,7 @@ extension TelyBotViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hasRenderedChat = true
         startDelivered = true
+        if countedOnScreen { TelyBotReplies.shared.chatRendered() }
         activityIndicator.stopAnimating()
         failureView.isHidden = true
         // Every load, the first included: a reload has no fragment, and a `setVisitor` or
@@ -814,16 +876,60 @@ extension TelyBotViewController: WKNavigationDelegate {
     /// host app was in the background. The web view is left blank and stays blank, so
     /// reload rather than hand the visitor an empty white sheet.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        TelyBotLog.error("TelyBot: the web content process was terminated; reloading the chat.")
         hasRenderedChat = false
-        load()
+        let now = Date()
+        let reloads = TelyBotRules.reloadsAfterTermination(previous: lastTermination, now: now)
+        lastTermination = now
+        if reloads {
+            TelyBotLog.error("TelyBot: the web content process was terminated; reloading the chat.")
+            load()
+        } else {
+            TelyBotLog.error("TelyBot: the web content process was terminated again; showing the retry screen.")
+            showFailure(.restarted)
+        }
     }
 
     private func openOutsideTheChat(_ url: URL) {
-        UIApplication.shared.open(url, options: [:]) { opened in
+        UIApplication.shared.open(url, options: [:]) { [weak self] opened in
             if !opened {
-                TelyBotLog.error("TelyBot could not open \(url.absoluteString) outside the chat.")
+                TelyBotLog.error("TelyBot could not open \(TelyBotRules.loggable(url)) outside the chat.")
+                self?.showNotice(TelyBotRules.noAppForLink)
             }
+        }
+    }
+
+    /// A short line over the bottom of the chat that goes by itself.
+    private func showNotice(_ text: String) {
+        notice?.removeFromSuperview()
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .systemBackground
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+        let box = UIView()
+        box.backgroundColor = UIColor.label.withAlphaComponent(0.9)
+        box.layer.cornerRadius = 10
+        box.isUserInteractionEnabled = false
+        box.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(label)
+        view.addSubview(box)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 10),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -10),
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -14),
+            box.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            box.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
+            // Above the composer, and above the keyboard when it is up.
+            box.bottomAnchor.constraint(equalTo: webView.bottomAnchor, constant: -96)
+        ])
+        notice = box
+        UIAccessibility.post(notification: .announcement, argument: text)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak box] in
+            box?.removeFromSuperview()
         }
     }
 }

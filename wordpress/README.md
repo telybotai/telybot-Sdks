@@ -17,6 +17,13 @@ not offline-capable, and your visitors' questions are answered by Telybot's API.
 If that is not acceptable for your site, this plugin is the wrong tool and no
 setting in it will change that.
 
+What is sent is more than the questions: the widget reports that it loaded, and
+sends whatever a visitor submits in the chat (contact details, orders,
+bookings, meetings, job applications, files, ratings), with the page address,
+and checks for replies while the chat is open. The full list, and what is kept
+in the visitor's browser, is under "External services" in
+[telybot/readme.txt](telybot/readme.txt); keep it true when the widget changes.
+
 Unlike the Android and iOS packages here, there is no WebView involved — the
 browser is already the browser. The WebView-specific rules in the contract
 (external links, keyboard insets, safe areas) are the operating system's job on
@@ -84,16 +91,16 @@ add_filter( 'telybot_base_url', function () {
 ```
 
 `widget.js` derives its API endpoint from its own `<script src>`, so this moves
-the script and its requests together. An override that is not a valid http(s)
-URL is ignored and the default is used, because a malformed one becomes a script
-tag pointing at nothing and fails silently in every browser.
+the script and its requests together. The override must be `https://`;
+`http://` is accepted only for a host on your own network (the list in
+[CONTRACT.md](../CONTRACT.md)). Anything else, including a malformed URL, is
+ignored and the default is used.
 
-Give the override a scheme and a host only — `https://chat.example.com`, never
-`https://example.com/support`. The widget builds its API base from the **origin**
-of its own `src`, so a subdirectory is kept in the script URL and dropped from
-the API URL. That combination is accepted here and loads a widget that cannot
-reach its own API, which is the one shape of override this function cannot
-recognise as wrong.
+A path is kept in the script URL, but the widget builds its API base from the
+**origin** of its own `src`. So a path such as `https://example.com/support`
+works only if `widget.js` is served there *and* the API answers at
+`https://example.com/api/business/v1`; this function cannot check that. A scheme
+and a host alone is the safe form.
 
 There is deliberately no admin field for this. It is an environment decision,
 not a content decision, and putting it on the settings screen invites someone to

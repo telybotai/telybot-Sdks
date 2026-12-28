@@ -58,10 +58,9 @@ It is optional in the real sense — without it the package falls back to
 [Full-screen](#option-2-full-screen) below.
 
 There is nothing to import: on a device, `npx cap sync` is enough, and this
-package picks the plugin up off the Capacitor bridge itself. (On the web there
-is no native plugin to find, so the chat opens in a new tab either way — unless
-your own code imports `@capacitor/browser`, which registers its web
-implementation.)
+package picks the plugin up off the Capacitor bridge itself. On the web the
+plugin is not used, even if your own code imports it: the chat opens in a new
+browser tab, which is the customer's to close.
 
 Get your client id from **Install** in the
 [Telybot dashboard](https://telybot.com/app/).
@@ -79,7 +78,10 @@ await embedWidget({ clientId: 'tb_live_YOUR_CLIENT_ID' });
 ```
 
 It resolves `true` when the script loaded, `false` if it could not be fetched.
-It never throws for a network failure.
+It never throws for a network failure. A second call while the first is still
+loading resolves with it. In the installed app the chat is recorded as an app
+chat (the script tag you write yourself in `index.html` is recorded as a
+website chat).
 
 To open the chat from your own button instead of the floating launcher:
 
@@ -142,14 +144,14 @@ your page.
 | Situation | Surface | `close()` | `isShowing` |
 |---|---|---|---|
 | `@capacitor/browser` installed, iOS | SFSafariViewController | works | accurate |
-| `@capacitor/browser` installed, Android | Custom Tabs | see below | accurate |
+| `@capacitor/browser` installed, Android | Custom Tabs | plugin 5.2+, see below | accurate |
 | No plugin, on device | system browser, via the Capacitor bridge | no | always `false` |
-| No plugin, web / `ionic serve` | new tab | works | accurate |
+| Web / `ionic serve`, with or without the plugin | new browser tab | no | always `false` |
 
-**Android `close()`.** A Custom Tab belongs to the customer's Back gesture, not
-to the app that launched it. `close()` resolves `false` there instead of
-throwing. Do not build UI that depends on dismissing the chat programmatically
-on Android.
+**Android `close()`.** It closes the Custom Tab with `@capacitor/browser` 5.2
+or later. With an older plugin (4.x, 5.0, 5.1), which cannot close one,
+`close()` resolves `false` instead of throwing and the customer leaves with
+Back.
 
 **Without the plugin, on device**, the URL leaves your process and there is no
 handle back. `open()` resolves `true` because it did open, and `isShowing`
@@ -158,7 +160,10 @@ Install `@capacitor/browser` if you need either of those to mean more.
 
 **On the web**, `open()` must be called directly from the click handler. An
 `await` before it spends the user gesture and the browser blocks the popup;
-`open()` resolves `false` and says so in the console.
+`open()` resolves `false` and says so in the console. The tab it opens is an
+ordinary browser tab that a page cannot watch or close: `isShowing` reports
+`false`, `close()` resolves `false`, and each `open()` is another tab. For a
+chat your page controls on the web, embed it (Option 1).
 
 ## API
 
@@ -180,17 +185,21 @@ JavaScript caller expects. They are the same functions, not variants.
 `question` goes in the chat's message box, unsent (up to 500 characters, as
 one line). It travels in the URL's #fragment, which no server sees.
 
-That is the entire surface. There is no `sendMessage`, no unread count and no
-`identify` call. The other SDKs' reply check (a person's reply the chat has not
+That is the entire surface of this package's own calls. There is no
+`sendMessage` and no unread count, and the full screen takes no signed-in
+customer (the embedded widget's `setVisitor` and `identify` are below). The other SDKs' reply check (a person's reply the chat has not
 shown yet) cannot work here: the full screen is the phone's browser, which the
 app cannot read. A reply simply shows when the chat reopens — on the embedded
 path, when the panel opens. A method that does not work end to end is worse
 than a missing one.
 
 An invalid `clientId` throws immediately — it must match
-`tb_live_` + 8-48 hex characters — and so does `open()` called before any
-client id has been given. Those two are the only things in this package that
-throw, and it is deliberate: both are mistakes in your own source that fail
+`tb_live_` + 8-48 hex characters — and so does a `baseUrl` that is refused
+(not an absolute http(s) URL, `http://` to a host outside your own network, or
+one with a query or #fragment), and so does `open()` called before any client
+id has been given. `init()`, `chatUrl()`, `open()` and `embedWidget()` throw
+these at once rather than through the promise. Nothing else in this package
+throws, and it is deliberate: all of these are mistakes in your own source that fail
 identically on every run, so they surface on your first launch rather than in
 front of a customer. Runtime failures (offline, blocked, refused) are all
 reported by return value.
@@ -359,8 +368,8 @@ Stated plainly, because discovering these after shipping is worse:
   everywhere at once; there is no per-app override. See [Theme](#theme) for
   what the system browser sheet does and does not follow.
 - **No teardown for the embedded widget.** It mounts once per page load.
-- **`close()` is unreliable on Android**, and impossible without
-  `@capacitor/browser`. See [Which path it takes](#which-path-it-takes).
+- **`close()` cannot close the chat on Android** with `@capacitor/browser`
+  older than 5.2, and on no device without the plugin. See [Which path it takes](#which-path-it-takes).
 - **Attachments on the embedded path are your app's permissions.** The picker opens
   with no change to this package, but an iOS app missing `NSCameraUsageDescription` is
   *terminated* when a customer picks "Take Photo or Video". See

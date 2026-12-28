@@ -28,7 +28,7 @@ import {
 } from 'react-native';
 import type {LayoutChangeEvent, StyleProp, ViewStyle} from 'react-native';
 import {WebView} from 'react-native-webview';
-import {repliesFor, useReplyStore} from './replies';
+import {followsRedirect, repliesFor, useCustomer, useReplyStore} from './replies';
 import type {TelyBotReplies, TelyBotRepliesOptions, TelyBotStorage} from './replies';
 import {cleanUserToken, cleanVisitor, isLoneSurrogate} from './visitor';
 import type {TelyBotVisitor} from './visitor';
@@ -68,7 +68,8 @@ const EXTERNAL_SCHEME = /^(https?|mailto|tel|sms|whatsapp|upi|geo|maps):/i;
 export function isLocalHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
   if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  // No leading zeros: a WebView reads `010.1.1.1` as octal, the public 8.1.1.1.
+  const v4 = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(h);
   if (v4) {
     const [a, b] = [Number(v4[1]), Number(v4[2])];
     return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
@@ -95,7 +96,11 @@ export function isValidClientId(clientId: unknown): boolean {
  * treated as a link to somewhere else.
  */
 function canonical(url: string): string {
-  return url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, m => m.toLowerCase());
+  return url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, m =>
+    // The scheme's own port is dropped too: iOS reports URLs without it, and
+    // `https://host:443` would never match its own first load.
+    m.toLowerCase().replace(/^(https:.*):443$|^(http:.*):80$/, '$1$2'),
+  );
 }
 
 /**
@@ -218,7 +223,12 @@ export interface TelyBotProps {
    * visitors), `sub` = their id in your system, `exp` within thirty days. The
    * chat then knows who it is talking to without asking, and an action can
    * look up their own order. A token that does not verify is ignored by the
-   * server; pass `undefined` on sign-out.
+   * server; pass `undefined` on sign-out. It is kept nowhere: after each app
+   * launch, set it BEFORE the chat first shows — a chat opened without one
+   * after a signed-in chat reads as a sign-out and drops that conversation.
+   * A fresh token for the same customer (the same `sub`) keeps the replies
+   * waiting for them; another customer's, or `undefined` after theirs, forgets
+   * them.
    */
   userToken?: string;
 }
@@ -554,30 +564,15 @@ function ChatSurface({chatUrl, startUrl, colors, status, setStatus, attempt, onR
   // written as ref={…}.
   const webRefProp = useMemo(() => ({ref: webRef}) as {}, [webRef]);
 
-  const handleRequest = useCallback(
-    (request: {url: string}) => {
-      const url = request.url;
-      if (staysInChat(url, chatUrl)) {
-        return true;
-      }
-      // WKWebView loads about:blank while setting itself up; handing that to
-      // the browser would flash an empty tab over the app.
-      if (url === 'about:blank') {
-        return true;
-      }
-      // Never navigates here. openExternally applies the scheme allowlist and
-      // drops anything outside it, so a URL this WebView will not load is not
-      // silently promoted into something the OS will.
-      openExternally(url);
-      return false;
-    },
-    [chatUrl],
-  );
-
-  const handleOpenWindow = useCallback((event: {nativeEvent: {targetUrl: string}}) => {
-    // A window the page opens itself is by definition not the chat.
-    openExternally(event.nativeEvent.targetUrl);
-  }, []);
+  // Whether the chat has been on screen in this WebView, and where the host
+  // redirected its first load to. A WebView that failed is taken down, so both
+  // start again with the next one.
+  const rendered = useRef(false);
+  const followed = useRef<string | null>(null);
+  useEffect(() => {
+    rendered.current = false;
+    followed.current = null;
+  }, [chatUrl]);
 
   // Whether the WebView on screen has failed. Kept here rather than read from
   // `status`, which is a render behind when onLoadEnd arrives. A WebView that
@@ -589,21 +584,83 @@ function ChatSurface({chatUrl, startUrl, colors, status, setStatus, attempt, onR
 
   const fail = useCallback(() => {
     failed.current = true;
+    rendered.current = false;
+    followed.current = null;
     setStatus('failed');
   }, [setStatus]);
+
+  /** The chat page, at the configured address or the one it redirected to. */
+  const isChat = useCallback(
+    (url: string) => staysInChat(url, chatUrl) || (followed.current !== null && staysInChat(url, followed.current)),
+    [chatUrl],
+  );
+
+  const handleRequest = useCallback(
+    (request: {url: string; navigationType?: string; isTopFrame?: boolean}) => {
+      const url = request.url;
+      if (isChat(url)) {
+        return true;
+      }
+      // WKWebView loads about:blank while setting itself up; handing that to
+      // the browser would flash an empty tab over the app.
+      if (url === 'about:blank') {
+        return true;
+      }
+      // Before the chat has rendered, a move nobody tapped is its host
+      // redirecting the first load (CONTRACT.md rule 2): followed to the same
+      // page on the configured host or its www. twin; anywhere else is not the
+      // chat, so the load fails. Android names no navigationType; iOS asks
+      // about frames too, which are not the page.
+      if (
+        !rendered.current &&
+        /^https?:/i.test(url) &&
+        request.isTopFrame !== false &&
+        (request.navigationType === undefined || request.navigationType === 'other')
+      ) {
+        if (followsRedirect(url, chatUrl, followed.current)) {
+          // Without the query and the start values: an error names the page
+          // either way, and the match below is by prefix.
+          followed.current = canonical(url).replace(/[?#].*$/, '');
+          return true;
+        }
+        fail();
+        return false;
+      }
+      // Never navigates here. openExternally applies the scheme allowlist and
+      // drops anything outside it, so a URL this WebView will not load is not
+      // silently promoted into something the OS will.
+      openExternally(url);
+      return false;
+    },
+    [chatUrl, isChat, fail],
+  );
+
+  const handleOpenWindow = useCallback((event: {nativeEvent: {targetUrl: string}}) => {
+    // A window the page opens itself is by definition not the chat.
+    openExternally(event.nativeEvent.targetUrl);
+  }, []);
 
   const handleLoadEnd = useCallback(() => {
     // onLoadEnd fires for a failed load too, and can arrive after onError — so
     // a load that already reported an error must not be marked ready, or the
     // retry screen never appears.
     setStatus(s => (s === 'failed' ? s : 'ready'));
-    if (!failed.current) onLoaded();
+    if (!failed.current) {
+      rendered.current = true;
+      onLoaded();
+    }
   }, [setStatus, onLoaded]);
 
   const handleError = fail;
 
   const handleMessage = useCallback(
-    (event: {nativeEvent: {data: string}}) => onMessage(event.nativeEvent && event.nativeEvent.data),
+    (event: {nativeEvent: {data: string}}) => {
+      const data = event.nativeEvent && event.nativeEvent.data;
+      // The page posts its sheet count once its widget is up: from here a
+      // customer can tap a link, which the load event may be too late to say.
+      if (sheetsFromMessage(data) !== null) rendered.current = true;
+      onMessage(data);
+    },
     [onMessage],
   );
 
@@ -612,11 +669,11 @@ function ChatSurface({chatUrl, startUrl, colors, status, setStatus, attempt, onR
       // onHttpError also fires for sub-resources on iOS. A 404 on some image
       // must not replace a chat that is working; only the chat document counts.
       const url = event.nativeEvent && event.nativeEvent.url;
-      if (typeof url === 'string' && staysInChat(url, chatUrl)) {
+      if (typeof url === 'string' && isChat(url)) {
         fail();
       }
     },
-    [chatUrl, fail],
+    [isChat, fail],
   );
 
   // Android kills WebView renderers under memory pressure, and using that
@@ -826,6 +883,7 @@ export function TelyBot({clientId, baseUrl, visible, onClose, question, question
   const delivered = useRef(false);
   const cleanVisitorValue = useMemo(() => cleanVisitor(visitor), [visitor?.name, visitor?.phone, visitor?.email]);
   const cleanToken = useMemo(() => cleanUserToken(userToken), [userToken]);
+  useCustomer(cleanToken);
   const {startUrl, asked} = useStartUrl(chatUrl, question, questionKey, cleanVisitorValue, visible, attempt, delivered, cleanToken);
   // A page that loaded in THIS open. `status` alone cannot say: on the render
   // that opens the chat again it still reads 'ready' from the last open, and a
@@ -1070,6 +1128,7 @@ export function TelyBotChat({clientId, baseUrl, question, visitor, userToken, fo
   const delivered = useRef(false);
   const cleanVisitorValue = useMemo(() => cleanVisitor(visitor), [visitor?.name, visitor?.phone, visitor?.email]);
   const cleanToken = useMemo(() => cleanUserToken(userToken), [userToken]);
+  useCustomer(cleanToken);
   const {startUrl, asked} = useStartUrl(chatUrl, question, undefined, cleanVisitorValue, true, attempt, delivered, cleanToken);
   usePrefill(question, undefined, status === 'ready', asked, webRef);
   const pushVisitor = useVisitorUpdates(cleanVisitorValue, status === 'ready', webRef, cleanToken);
@@ -1185,10 +1244,11 @@ export interface TelyBotController {
   /** Is the chat presented right now. */
   isShowing: boolean;
   /**
-   * Present the chat, optionally with a question in its message box (unsent).
-   * Called while it is showing, the question replaces what is in the box.
+   * Present the chat, optionally with a question (a string) in its message box,
+   * unsent. Called while it is showing, the question replaces what is in the
+   * box. Anything else is ignored, so `onPress={bot.show}` just opens it.
    */
-  show: (question?: string) => void;
+  show: (question?: unknown) => void;
   /** Close it. */
   dismiss: () => void;
   /** Spread onto <TelyBot />. */
@@ -1207,7 +1267,7 @@ export function useTelyBot(clientId: string, baseUrl?: string): TelyBotControlle
   const [isShowing, setShowing] = useState(false);
   const [question, setQuestion] = useState<string | undefined>(undefined);
   const [questionKey, setQuestionKey] = useState(0);
-  const show = useCallback((q?: string) => {
+  const show = useCallback((q?: unknown) => {
     // `onPress={bot.show}` hands it the press event; only a string is a question.
     setQuestion(typeof q === 'string' ? q : undefined);
     setQuestionKey(k => k + 1);

@@ -99,6 +99,8 @@ struct TelyBotConfiguration: Equatable {
         if h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") { return true }
         let parts = h.split(separator: ".", omittingEmptySubsequences: false)
         if parts.count == 4, parts.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) {
+            // No leading zeros: a WebView reads 010.1.1.1 as octal, the public 8.1.1.1.
+            if parts.contains(where: { $0.count > 1 && $0.hasPrefix("0") }) { return false }
             let a = Int(parts[0]) ?? -1
             let b = Int(parts[1]) ?? -1
             return a == 127 || a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168) || (a == 169 && b == 254)

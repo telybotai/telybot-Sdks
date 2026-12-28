@@ -66,14 +66,15 @@ Get the client id from **Install** in the [Telybot dashboard](https://telybot.co
 | `TelyBot.init(context, clientId, baseUrl = "https://telybot.com")` | stores and validates the configuration |
 | `TelyBot.show(activity, question = null)` | opens the chat over your app; `question` goes in its message box, unsent |
 | `TelyBot.dismiss()` | closes it; safe when it is not open, safe from any thread |
-| `TelyBot.isShowing` | whether the chat is on screen right now |
+| `TelyBot.isShowing` | true from `show()` until the chat is closed or `dismiss()` is called |
 | `TelyBot.listener` | optional `onShow()` / `onDismiss()` for the full-screen chat, and `onReply()` (below) |
 | `TelyBot.setVisitor(name, phone, email)` / `clearVisitor()` | your signed-in customer, offered in the chat's forms (below) |
 | `TelyBot.setUser(token)` / `clearUser()` | your signed-in customer, proven: a JWT your server signed with the bot's identity secret (below) |
 | `TelyBot.hasUnreadReply` / `checkForReplies()` | a reply from the business the customer has not seen (below) |
 | `TelyBotView(context)` | the chat as a view of your own screen (below) |
 
-There is no message API and no identify call. The one unread signal is a reply from a person at
+There is no message API. The one thing your app asserts to the server is `setUser`'s token, signed
+by your own server; `setVisitor` only offers details to the customer. The one unread signal is a reply from a person at
 the business that the chat has not shown yet — which the server can answer honestly. A method that
 does not work end to end is worse than a missing one.
 
@@ -95,13 +96,23 @@ TelyBot.setVisitor(name = user.name, phone = user.phone, email = user.email)   /
 
 // Proven, not just offered: a JWT your server signed with the bot's identity secret
 // (Your bot → Actions → Security → Verified visitors), sub = the customer's id, exp within thirty days.
-// The chat then knows who it is talking to, and an action can look up their own order.
 TelyBot.setUser(tokenFromYourServer)
-TelyBot.clearUser()   // on sign-out
-TelyBot.clearVisitor()                                                          // on sign-out
+
+// On sign-out:
+TelyBot.clearUser()
+TelyBot.clearVisitor()
 ```
 
-The chat then does not ask what your app already knows. The details are **offered, never sent**:
+With `setUser` the chat knows who it is talking to, and an action can look up their own order.
+**Call `setUser` after every app launch, before a chat is opened** (before `show()`, and before
+you create a `TelyBotView`). The token is kept in memory only, and a chat that opens without one
+after a signed-in chat is read as a sign-out: the stored conversation is dropped. A refreshed token
+for the same customer (the same `sub`) keeps their waiting reply; switching to another customer or
+signing out, even after an app restart, clears it (`hasUnreadReply` goes back to `false`). Retry, `reload()` and the reload after a renderer crash
+carry the token, so they keep the signed-in customer's chat.
+
+`setVisitor` saves the customer typing what your app already knows. The details are **offered,
+never sent**:
 they appear in "talk to a person", an order, a booking, and a welcome question for a name, a phone
 number or an email, and the customer submits them. Until then nothing leaves the phone — they
 travel in the URL's #fragment. They are your app's word, not a verified identity. A value that
@@ -186,18 +197,24 @@ Trailing slashes are trimmed. `http://` is accepted only for a server on your ow
 emulator's `10.0.2.2`), so a local server works; any other `http://` host, and any other scheme,
 is rejected (2.1.0).
 
+On Android 9 (API 28) and later the system also blocks cleartext traffic, so for a local `http://`
+server your app has to permit it — a network security config for that host, or
+`android:usesCleartextTraffic="true"` in a debug manifest. The SDK does not change that setting.
+
 ### Two calls throw, on purpose
 
 Both are integration mistakes, identical on every device and every launch, so they surface at your
 desk rather than in front of a customer:
 
 * `init()` throws `IllegalArgumentException` if the client id is not `tb_live_` + 8–48 hex
-  characters, or if the base URL has no `http(s)` scheme and host.
+  characters, if the base URL has no `http(s)` scheme and host, or if it is `http://` to a host
+  outside your own network.
 * `show()` throws `IllegalStateException` if `init()` has not run.
 
-Everything else — no network, no WebView on the device, a 404, a bad certificate, the WebView's
-render process being killed — is handled on screen with a **Try again** button. The SDK does not
-throw at your users.
+Everything else — no network, a 404, a bad certificate — is handled on screen with a **Try again**
+button. A killed WebView render process reloads the chat by itself once; a second time within a
+minute shows **Try again**. A device with no usable WebView gets a message instead. The SDK does
+not throw at your users.
 
 ## Requirements
 
@@ -236,7 +253,8 @@ permission and reaches the gallery and the documents providers without one.
   `https`), so a redirecting base URL does not end up opening the chat in Chrome. A redirect to
   any other host during that first load shows the retry screen (2.1.0). Only `http`, `https`,
   `mailto`, `tel`, `sms`, `whatsapp`, `upi`, `geo` and `maps` links are handed to the system;
-  any other scheme, `intent:` included, is not opened.
+  any other scheme, `intent:` included, is not opened. `data:`, `blob:` and `javascript:`
+  navigations are blocked silently.
 * **The keyboard does not cover the input.** The Activity is `adjustResize`, and on Android 15+
   where the system forces apps edge-to-edge and ignores that, it pads for the IME insets itself.
 * **Safe areas are respected** — status bar, gesture bar and display cutout.
@@ -246,9 +264,9 @@ permission and reaches the gallery and the documents providers without one.
   Android 10+ the Activity switches itself to the platform DayNight theme so that a "Match the
   visitor" bot actually sees the device's dark mode inside the WebView.
 * **A tap on the chat's attach button opens a picker.** The `<input type="file">` behind it
-  reaches `WebChromeClient.onShowFileChooser`, which hands the page's own `accept` list and
-  `multiple` attribute to the system chooser — gallery, Photos, Drive, Files, whatever the phone
-  has — and returns every file the customer chose, not just the first. Cancelling is answered too:
+  reaches `WebChromeClient.onShowFileChooser`, which asks the system chooser — gallery, Photos,
+  Drive, Files, whatever the phone has — for every type in the page's own `accept` list, several
+  files when the page allows them, and returns every file the customer chose, not just the first. Cancelling is answered too:
   a file request left unanswered makes the WebView ignore the attach button for the rest of the
   conversation. There is no camera path, on purpose (see Limitations).
 * **Back closes what the customer is looking at first.** With a sheet open over the conversation
@@ -257,9 +275,15 @@ permission and reaches the gallery and the documents providers without one.
   does not answer within half a second, closes the chat. Predictive back (API 33+) is registered
   as well as the classic callback, so a host app targeting Android 16 behaves the same.
 * **A slow connection shows a spinner, then a retry.** On 2G and patchy 3G the page can take
-  several seconds; a blank white screen for those seconds reads as a broken app.
-* **If Android kills the WebView's render process**, the chat view is rebuilt and the customer is
-  offered a retry. The default behaviour would take your whole app down with it.
+  several seconds; a blank white screen for those seconds reads as a broken app. The retry screen
+  is for a chat that has not come up and for a failed Retry or `reload()`: once the conversation
+  is on screen, a link back to the chat page does not reload over it.
+* **If Android kills the WebView's render process**, the chat view is rebuilt and reloaded once;
+  if it dies again within a minute the customer is offered a retry. The default behaviour would
+  take your whole app down with it.
+* **For your Play data-safety form:** what the customer types or attaches in the chat (messages,
+  files, and the name, phone, email and address an order, a booking or the contact form asks for)
+  goes to Telybot, and so does your customer's user id when you pass `setUser`.
 * **No analytics, no device identifiers, no cookies of ours.** The only thing added to the
   User-Agent is `TelyBot/<version> (Android)`, which carries a version and nothing else. The
   reply check is a plain `HttpURLConnection` and sends no cookie of its own; if your app installs
@@ -312,8 +336,8 @@ Stated plainly, because finding these out after shipping is worse:
 * **Embedded, the screen is yours.** A `TelyBotView` pads for no system bar and handles back only
   when you ask it to (`goBack()`); see above. It cannot tell an unselected ViewPager2 page from the
   selected one: say so with `active`.
-* **Seven English strings.** The retry screen's copy, and the toast shown when nothing on the
-  phone can open a link or pick a file, are compiled in, because the AAR ships no resources and
+* **Eight English strings.** The retry screen's copy and its button, and the toast shown when
+  nothing on the phone can open a link or pick a file, are compiled in, because the AAR ships no resources and
   therefore no translations. Everything the customer reads *inside* the chat comes
   from the page, in the language it is configured in.
 * **No camera in the picker.** Attachments come from the gallery and the documents providers. A
@@ -333,8 +357,8 @@ cd android
 ```
 
 Build it on a **JDK 17** (`JAVA_HOME=/opt/homebrew/opt/openjdk@17`, or Android Studio's bundled
-JDK). On a JDK 25 `JAVA_HOME`, Gradle 8.13 fails with nothing but the string `25.0.2` for an error
-message, which tells you nothing about what is wrong.
+JDK). A much newer `JAVA_HOME` (Android Studio's JDK 25, say) can fail with an error that says
+nothing about the cause. `./gradlew :telybot:testDebugUnitTest` runs the tests.
 
 The one contract every Telybot SDK implements is in [CONTRACT.md](../CONTRACT.md).
 

@@ -19,10 +19,15 @@
  * Core React Native has no storage, and this package adds no dependency
  * (CONTRACT rule 5), so the copy lives in memory unless the app hands over a
  * `storage` — AsyncStorage, or anything with the same two methods.
+ *
+ * The list and the unread mark are one customer's: another `userToken`, or a
+ * sign-out, takes them (owner.ts).
  */
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState} from 'react-native';
 import type {AppStateStatus} from 'react-native';
+import {ownerMark, TelyBotOwner} from './owner';
+import {cleanUserToken} from './visitor';
 
 /** AsyncStorage's shape — pass `AsyncStorage` itself, or a wrapper round MMKV. */
 export interface TelyBotStorage {
@@ -49,12 +54,58 @@ const MIN_INTERVAL_MS = 60_000;
 /** What `checkForReplies()` still waits between looks, for a host that calls it a lot. */
 const MIN_FORCED_INTERVAL_MS = 10_000;
 const TIMEOUT_MS = 10_000;
+/** The route's answer is a few rows; anything near this is not it (the cap every SDK has). */
+const MAX_BODY = 1024 * 1024;
 const CONVERSATION = /^[0-9a-f-]{36}$/i;
 /** The server's ISO time, as the page stores it. Compared as strings, as the page does. */
 const TIME = /^[0-9T:.+\-Z]{0,40}$/;
 
 const later = (a: string, b: string): string => (a > b ? a : b);
 const earlier = (a: string, b: string): string => (a < b ? a : b);
+
+const WEB_URL = /^(https?):\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^:/?#]*)(?::\d*)?([^?#]*)/i;
+const WEB_PORT = /^(https?):\/\/(?:[^@/?#]*@)?(?:\[[^\]]*\]|[^:/?#]*)(?::(\d*))?/i;
+
+/** The port when it is not the scheme's own; null for "the standard one". */
+function explicitPort(url: string): number | null {
+  const m = WEB_PORT.exec(url);
+  if (!m || !m[2]) return null;
+  const port = Number(m[2]);
+  return port === (m[1]!.toLowerCase() === 'http' ? 80 : 443) ? null : port;
+}
+
+/**
+ * Is `to` still the site of `from`: the same host or its `www.` twin, over
+ * http(s), and never from https down to http. (A regex, not `URL`: React
+ * Native's own is incomplete.)
+ */
+export function sameSite(from: string, to: string): boolean {
+  const a = WEB_URL.exec(from);
+  const b = WEB_URL.exec(to);
+  if (!a || !b) return false;
+  if (a[1]!.toLowerCase() === 'https' && b[1]!.toLowerCase() !== 'https') return false;
+  const host = a[2]!.toLowerCase();
+  const other = b[2]!.toLowerCase();
+  return other === host || other === 'www.' + host || 'www.' + other === host;
+}
+
+/**
+ * Whether a redirect of the first load, before the chat has rendered, may be
+ * followed in place (CONTRACT.md rule 2): the chat page's own path on the same
+ * site and port — compared with the configured chat URL, never one followed
+ * since, which only adds that https is not left again. (A move from one
+ * scheme's standard port to the other's is the same port.)
+ */
+export function followsRedirect(url: string, chatUrl: string, followed: string | null = null): boolean {
+  if (!sameSite(chatUrl, url) || (followed !== null && !sameSite(followed, url))) {
+    // The twin of a twin is the configured host again, so this refuses only a downgrade.
+    return false;
+  }
+  if (explicitPort(url) !== explicitPort(chatUrl)) return false;
+  const path = WEB_URL.exec(url)![3]!;
+  const chat = WEB_URL.exec(chatUrl)![3]!;
+  return path === chat || path.startsWith(chat + '/');
+}
 
 /** One entry of the page's list: well formed and under 14 days old, or null. */
 function parseWait(item: unknown, now: number): {c: string; at: string; t: number} | null {
@@ -99,11 +150,34 @@ class ReplyStore {
   private queue: Promise<void> = Promise.resolve();
   /** The page has sent its list since this store was made: memory is newer than disk. */
   private heard = false;
+  private readonly owner = new TelyBotOwner();
+  /** `storage` has been read: until then, nothing but the page's list is written over it. */
+  private restored = false;
   unread = false;
   readonly changed = new Set<() => void>();
   readonly replied = new Set<() => void>();
 
-  constructor(private readonly key: string, private readonly root: string, private readonly messagesUrl: string) {}
+  constructor(private readonly key: string, private readonly root: string, private readonly messagesUrl: string) {
+    if (customer.said) this.owner.userSaid(null, customer.mark, false);
+  }
+
+  /** The list in hand is not the latest customer's, who has not had their turn in the queue yet. */
+  private stale(): boolean {
+    return customer.said && this.owner.mark !== null && this.owner.mark !== customer.mark;
+  }
+
+  /**
+   * Who is signed in, as marks. The same customer keeps what is waiting; another
+   * one, or a sign-out, takes it and the unread mark. The page lists the next
+   * customer's own.
+   */
+  userSaid(previous: string | null, next: string | null): void {
+    if (this.stale()) this.setUnread(false);
+    this.run(() => {
+      if (this.owner.userSaid(previous, next, false)) this.waits = [];
+      return this.settle(this.restored);
+    });
+  }
 
   /**
    * Every change to the list runs after the one before it: a page update that
@@ -115,7 +189,9 @@ class ReplyStore {
   }
 
   useStorage(storage: TelyBotStorage | undefined): void {
-    if (!storage || storage === this.storage) return;
+    // The first one stays: `storage={{getItem, setItem}}` written inline is a
+    // new object on every render, and each would read the list again.
+    if (!storage || this.storage) return;
     this.storage = storage;
     this.run(async () => {
       let raw: string | null = null;
@@ -124,21 +200,27 @@ class ReplyStore {
       } catch {
         return;
       }
-      let parsed: {root?: unknown; waits?: unknown} | null = null;
+      let parsed: {root?: unknown; waits?: unknown; owner?: unknown} | null = null;
       try {
         parsed = raw ? JSON.parse(raw) : null;
       } catch {
         parsed = null;
       }
-      const stored = parsed && parsed.root === this.root ? loadWaits(parsed.waits, Date.now()) : [];
+      const ours = parsed && parsed.root === this.root ? parsed : null;
+      const owner = ours && typeof ours.owner === 'string' && ours.owner ? ours.owner : null;
+      // Another customer's, or one signed out before it could be read.
+      const drop = this.owner.read(owner);
+      const stored = ours && !drop ? loadWaits(ours.waits, Date.now()) : [];
+      this.restored = true;
       if (!this.heard) {
         this.waits = stored;
-        return this.settle(false);
+        return this.settle(drop || this.owner.mark !== owner);
       }
       // The page spoke before the storage arrived, so its list is newer than
       // disk — but disk still knows which replies the customer was told about,
       // and they must not be told twice. Written back either way: left as it
       // was, disk would bring an old unread reply back at the next cold start.
+      this.owner.listed();
       const told = new Map(stored.map((w) => [w.c, w.told] as const));
       for (const w of this.waits) w.told = later(w.told, told.get(w.c) ?? '');
       return this.settle(true);
@@ -171,6 +253,7 @@ class ReplyStore {
         const at = p ? earlier(p.at, page) : page;
         return {c, at, page, t, told: later(p ? p.told : '', at)};
       });
+      this.owner.listed();
       await this.settle(true);
       // Not held to once a minute: the page's own poll, every 12 seconds, is
       // what bounds it.
@@ -215,7 +298,7 @@ class ReplyStore {
 
   /** Unread: a person wrote past the customer's place, and no chat is on screen to show it. */
   private async settle(save: boolean): Promise<void> {
-    this.setUnread(this.onScreen === 0 && this.waits.some((w) => w.told > w.at));
+    this.setUnread(this.onScreen === 0 && !this.stale() && this.waits.some((w) => w.told > w.at));
     if (save) await this.save();
   }
 
@@ -225,7 +308,7 @@ class ReplyStore {
     const before = this.waits.length;
     this.waits = this.waits.filter((w) => now - w.t < WAIT_TTL_MS);
     if (this.waits.length !== before) await this.settle(true);
-    if (!this.waits.length || this.onScreen > 0) return;
+    if (!this.waits.length || this.onScreen > 0 || this.stale()) return;
     if (limit > 0 && now - this.lastLook < limit) return;
     this.lastLook = now;
 
@@ -247,6 +330,8 @@ class ReplyStore {
         fresh = true;
       }
     }
+    // Signed out or switched while we were asking: nobody is told.
+    if (this.stale()) return;
     await this.settle(true);
     // The customer opened the chat while we were asking: they are reading it.
     if (fresh && this.onScreen === 0 && this.unread) for (const f of Array.from(this.replied)) f();
@@ -259,10 +344,17 @@ class ReplyStore {
     try {
       const response = await fetch(this.messagesUrl + query, {
         headers: {Accept: 'application/json'},
+        // No cookie goes with it (CONTRACT.md rule 11).
+        credentials: 'omit',
         signal: controller?.signal,
       });
       if (response.status !== 200) return null;
-      const json: unknown = await response.json();
+      // Redirected off the chat's own site (a captive portal): not an answer.
+      if (response.url && !sameSite(this.messagesUrl, response.url)) return null;
+      if (Number(response.headers.get('content-length')) > MAX_BODY) return null;
+      const body = await response.text();
+      if (body.length > MAX_BODY) return null;
+      const json: unknown = JSON.parse(body);
       const rows = json && typeof json === 'object' ? (json as {messages?: unknown}).messages : null;
       return Array.isArray(rows) ? rows : [];
     } catch {
@@ -282,7 +374,8 @@ class ReplyStore {
         else await storage.setItem(this.key, '');
         return;
       }
-      await storage.setItem(this.key, JSON.stringify({root: this.root, waits: this.waits}));
+      // `owner` is left out for a visitor's.
+      await storage.setItem(this.key, JSON.stringify({root: this.root, waits: this.waits, owner: this.owner.mark ?? undefined}));
     } catch {
       // Memory still has it; the next change tries again.
     }
@@ -290,6 +383,33 @@ class ReplyStore {
 }
 
 const stores = new Map<string, ReplyStore>();
+
+/** Who the app last said is signed in: one customer for the whole app, as on Android and iOS. */
+const customer: {said: boolean; mark: string | null} = {said: false, mark: null};
+
+/** A customer's mark, or null for nobody, told to every bot's store. */
+export function customerSaid(next: string | null): void {
+  const previous = customer.mark;
+  if (customer.said && previous === next) return;
+  customer.said = true;
+  customer.mark = next;
+  stores.forEach((store) => store.userSaid(previous, next));
+}
+
+/**
+ * Tells the stores whose replies these are, from one component's `userToken`. A
+ * component that has never had a token says nothing (a visitor's list is left
+ * alone) unless `nobody` says outright that no one is signed in; one whose token
+ * goes away has seen a sign-out.
+ */
+export function useCustomer(token: string | null, nobody = false): void {
+  const had = useRef(false);
+  useEffect(() => {
+    if (token === null && !nobody && !had.current) return;
+    if (token !== null) had.current = true;
+    customerSaid(ownerMark(token));
+  }, [token, nobody]);
+}
 
 /** The one store for this bot on this server, shared by every chat and hook. */
 export function repliesFor(clientId: string, chatUrl: string): ReplyStore {
@@ -311,9 +431,17 @@ export interface TelyBotRepliesOptions {
   /**
    * Where to remember the chats waiting for a reply across app restarts:
    * AsyncStorage, or anything with its `getItem`/`setItem`. Without one they
-   * are watched only while the app is running.
+   * are watched only while the app is running. Pass a stable object: the first
+   * one given for a bot is the one used.
    */
   storage?: TelyBotStorage;
+  /**
+   * Optional: the same `userToken` you give the chat, so that the hook knows
+   * whose replies it watches while no chat is mounted. `null`: no one is signed
+   * in, and a signed-in customer's waiting replies are forgotten. Left out or
+   * `undefined`, it says nothing until it has once held a token.
+   */
+  userToken?: string | null;
   /** A person replied while no chat was on screen. Once per new reply. */
   onReply?: () => void;
 }
@@ -329,6 +457,9 @@ export interface TelyBotReplies {
 export function useReplyStore(store: ReplyStore, options: TelyBotRepliesOptions): TelyBotReplies {
   const {storage, onReply} = options;
   const [unread, setUnread] = useState(store.unread);
+
+  // First, so that the customer is known before `storage` is read and asked about.
+  useCustomer(cleanUserToken(options.userToken), options.userToken === null);
 
   useEffect(() => {
     store.useStorage(storage);

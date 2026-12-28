@@ -8,7 +8,7 @@
  * screens. This helper exists only so you do not have to hand-write the tag,
  * guess the injection point, or handle the double-embed case yourself.
  */
-import { assertClientId, warn, widgetScriptUrl } from './config.js';
+import { assertClientId, isNativePlatform, warn, widgetScriptUrl } from './config.js';
 
 export interface EmbedOptions {
   /** From Install in the Telybot dashboard: `tb_live_…`. */
@@ -81,8 +81,13 @@ export interface EmbeddedWidget {
  */
 const SCRIPT_MARKER = 'data-telybot-embed';
 
+/** The load in flight, so a second call waits for it rather than passing it. */
+let loading: Promise<boolean> | null = null;
+
 /**
- * Injects `<script src="{baseUrl}/widget.js" data-key="{clientId}" async>`.
+ * Injects `<script src="{baseUrl}/widget.js" data-key="{clientId}" async>`
+ * (in the installed app also `data-surface="capacitor"`, so the chat is
+ * recorded as an app chat rather than a website one).
  *
  * Resolves `true` when the script has loaded and executed. That is not the
  * same as "the chat bubble is visible": the widget then fetches its own
@@ -95,8 +100,11 @@ const SCRIPT_MARKER = 'data-telybot-embed';
  * offline, blocked, wrong `baseUrl`. Nothing about a chat widget justifies
  * taking the host app down with it.
  *
- * Throws only for a malformed `clientId`, which is a source-code error that
- * fails on the very first run. See `assertClientId`.
+ * A call made while the script is still loading gets that load's promise.
+ *
+ * Throws, at once, only for a malformed `clientId` or a refused `baseUrl`,
+ * which are source-code errors that fail on the very first run. See
+ * `assertClientId` and `normaliseBaseUrl`.
  */
 export function embedWidget(options: EmbedOptions): Promise<boolean> {
   const clientId = assertClientId(options.clientId);
@@ -114,18 +122,26 @@ export function embedWidget(options: EmbedOptions): Promise<boolean> {
   // Two ways the widget can already be present: we added the tag before, or
   // it is running. widget.js has its own double-embed guard, so a second tag
   // would be harmless but pointless — and a second network request.
-  if (document.querySelector(`script[${SCRIPT_MARKER}]`) || getEmbeddedWidget()) {
-    return Promise.resolve(true);
-  }
+  if (getEmbeddedWidget()) return Promise.resolve(true);
+  if (loading) return loading;
+  if (document.querySelector(`script[${SCRIPT_MARKER}]`)) return Promise.resolve(true);
 
-  return new Promise<boolean>((resolve) => {
+  const load = new Promise<boolean>((resolve) => {
     const script = document.createElement('script');
     script.src = src;
     script.async = true;
     script.setAttribute('data-key', clientId);
     script.setAttribute(SCRIPT_MARKER, '');
+    if (isNativePlatform()) script.setAttribute('data-surface', 'capacitor');
 
-    script.addEventListener('load', () => resolve(true), { once: true });
+    script.addEventListener(
+      'load',
+      () => {
+        loading = null;
+        resolve(true);
+      },
+      { once: true },
+    );
     script.addEventListener(
       'error',
       () => {
@@ -133,6 +149,7 @@ export function embedWidget(options: EmbedOptions): Promise<boolean> {
         // idempotency check above and turn away every later retry, so one
         // failed load would mean no chat until the app restarts.
         script.remove();
+        loading = null;
         warn(`could not load ${src} — chat is unavailable until it does.`);
         resolve(false);
       },
@@ -141,6 +158,8 @@ export function embedWidget(options: EmbedOptions): Promise<boolean> {
 
     (document.head || document.documentElement).appendChild(script);
   });
+  loading = load;
+  return load;
 }
 
 /**

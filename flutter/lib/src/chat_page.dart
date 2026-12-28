@@ -36,6 +36,7 @@ class TelyBotChatPage extends StatefulWidget {
     this.embedded = false,
     this.onCanGoBackChanged,
     this.focused = true,
+    this.onDisposed,
     super.key,
   });
 
@@ -62,6 +63,9 @@ class TelyBotChatPage extends StatefulWidget {
   /// host's (the chat would otherwise close a sheet nobody can see) and the
   /// chat counts as off screen, so the SDK checks for replies itself.
   final bool focused;
+
+  /// Told when this chat has been torn down, however it left the stack.
+  final VoidCallback? onDisposed;
 
   @override
   State<TelyBotChatPage> createState() => TelyBotChatPageState();
@@ -112,6 +116,16 @@ String cleanQuestion(String? question) {
   return q.runes.length > _questionMax ? String.fromCharCodes(q.runes.take(_questionMax)) : q;
 }
 
+/// What a later load (Try again) asks for (CONTRACT.md, 2.1.1). With a user
+/// token the chat is told who is signed in as it loads — a plain reload reads
+/// as a sign-out and drops their conversation — and `again=n` makes it a load:
+/// the same URL plus a #fragment is a jump inside the page, which loads
+/// nothing. No question and no visitor: those go in by script.
+@visibleForTesting
+Uri laterLoadUrl(Uri chatUrl, String? token, int n) => token == null
+    ? chatUrl
+    : chatUrl.replace(query: 'again=$n', fragment: 'user=${Uri.encodeComponent(token)}');
+
 /// The chat page's state. Public in name only (the library does not export
 /// it): `TelyBot` reaches the full-screen one to put a question in its box.
 class TelyBotChatPageState extends State<TelyBotChatPage> {
@@ -132,11 +146,22 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
   Timer? _pendingBack;
 
   /// A page has rendered here, so the start (question, visitor) was delivered.
-  /// Every later load — Retry — takes the plain chat URL: the same URL plus a
-  /// #fragment is a same-document jump that loads nothing, and a question the
-  /// customer already sent must not come back into the box.
+  /// Every later load — Retry — takes [laterLoadUrl]: a question the customer
+  /// already sent must not come back into the box.
   bool _startDelivered = false;
   bool _loadAttempted = false;
+  int _laterLoads = 0;
+
+  /// The chat has been on screen at least once, or during the current load:
+  /// before the first, a move to another address is the host redirecting;
+  /// during a load that has not shown the chat, an HTTP error page is all there
+  /// would be to see.
+  bool _rendered = false;
+  bool _loadRendered = false;
+
+  /// Where the host redirected the first load to (apex to `www.`, http to
+  /// https); that address is the chat page too.
+  Uri? _followed;
 
   /// Counted as on screen by the reply check (TelyBotReplies).
   bool _countedOnScreen = false;
@@ -176,6 +201,7 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
           onPageStarted: _onPageStarted,
           onPageFinished: _onPageFinished,
           onWebResourceError: _onWebResourceError,
+          onHttpError: _onHttpError,
         ),
       );
     _installFileSelector();
@@ -196,8 +222,8 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
     }
   }
 
-  /// Answers the page's file request: photos from the system photo picker
-  /// when the page asks for images only, the system's file picker (photos and
+  /// Answers the page's file request: photos from `image_picker`'s gallery
+  /// picker when the page asks for images only, the system's file picker (photos and
   /// documents) otherwise.
   ///
   /// Both pickers are the Flutter team's own (rule 5 rules out third-party
@@ -247,7 +273,7 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
   }
 
   /// Whether the accept list names images and nothing else, which is when
-  /// the photo picker — the better place to find a photo — is the answer.
+  /// the image picker — the better place to find a photo — is the answer.
   bool _onlyImages(List<String> acceptTypes) {
     bool any = false;
     for (final String raw in acceptTypes) {
@@ -343,7 +369,7 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
         _pendingPrefill ??= q;
       }
       _loadAttempted = true;
-      return widget.chatUrl;
+      return laterLoadUrl(widget.chatUrl, telyBotUserToken.value, ++_laterLoads);
     }
     _loadAttempted = true;
     final List<String> items = <String>[
@@ -471,6 +497,13 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
     }
     final String? kind = _kindOf(decoded['type']);
     if (kind == 'sheets') {
+      // The page posts this once its widget is up: from here a customer can
+      // tap a link, so a move to another address is no longer a redirect —
+      // which the load event (onPageFinished) may be too late to say.
+      if (!_failed) {
+        _rendered = true;
+        _loadRendered = true;
+      }
       final Object? open = decoded['open'];
       if (open is num && open >= 0 && open <= 64 && mounted) {
         _setSheets(open.toInt());
@@ -524,9 +557,11 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
     if (!mounted) {
       return;
     }
+    // [_failed] is cleared by Try again alone: Android reports an HTTP error
+    // before it reports the start of the error page it then draws.
+    _loadRendered = false;
     _changing(() {
       _isLoading = true;
-      _failed = false;
     });
   }
 
@@ -539,6 +574,8 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
     });
     if (!_failed) {
       _startDelivered = true;
+      _rendered = true;
+      _loadRendered = true;
     }
     // The widget script has run by now; TelyBot.prefill keeps the question
     // until the composer exists.
@@ -577,9 +614,31 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
     // retry screen. Only the main document failing means there is nothing on
     // screen to talk to. (isForMainFrame is null on some platforms; null is
     // treated as "the document", which is the safe reading.)
-    if (error.isForMainFrame == false) {
+    // -999 is iOS saying a load was cancelled for another one, not that it
+    // failed. (Android's error codes are all small.)
+    if (error.isForMainFrame == false || error.errorCode == -999) {
       return;
     }
+    _fail();
+  }
+
+  /// A 502 or a 404 loads "successfully", as far as the WebView is concerned:
+  /// without this the server's error page sat where the chat should be, with
+  /// no way to try again. Android names the request (and reports every
+  /// sub-resource too); iOS names nothing, so there it counts only while this
+  /// load has not shown the chat.
+  void _onHttpError(HttpResponseError error) {
+    if (httpErrorIsTheChats(
+      error.request?.uri,
+      chatUrl: widget.chatUrl,
+      followed: _followed,
+      loadRendered: _loadRendered,
+    )) {
+      _fail();
+    }
+  }
+
+  void _fail() {
     if (!mounted) {
       return;
     }
@@ -606,13 +665,28 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
     // Path-aware, not origin-aware: the chat's own "Powered by Telybot" link is
     // on the same origin as the chat, and an origin check would let it load in
     // place and take the conversation with it. See staysInChat.
-    if (staysInChat(target, widget.chatUrl)) {
+    final Uri? followed = _followed;
+    if (staysInChat(target, widget.chatUrl) || (followed != null && staysInChat(target, followed))) {
       return NavigationDecision.navigate;
     }
     if (!target.hasScheme || isInternalScheme(target.scheme)) {
       // Schemes the WebView only uses to talk to itself, and any scheme-less
       // URL, are not something a person could be shown: blocked silently, with
       // nothing handed to the host and nothing copied.
+      return NavigationDecision.prevent;
+    }
+    final String scheme = target.scheme.toLowerCase();
+    if (!_rendered && (scheme == 'http' || scheme == 'https')) {
+      // Nothing to tap yet, so this is the chat's host redirecting the first
+      // load (CONTRACT.md rule 2). Followed to the same page on the configured
+      // host or its www. twin; anywhere else is not the chat, and the bridge
+      // would be open to it, so the load fails instead.
+      if (followsFirstLoadRedirect(target, configured: widget.chatUrl, followed: followed)) {
+        _followed = target;
+        return NavigationDecision.navigate;
+      }
+      debugPrint('TelyBot: the chat host redirected away from the chat page; not following it.');
+      _fail();
       return NavigationDecision.prevent;
     }
     if (!isExternalScheme(target.scheme)) {
@@ -750,6 +824,7 @@ class TelyBotChatPageState extends State<TelyBotChatPage> {
     telyBotUserToken.removeListener(_applyVisitor);
     _setOnScreen(false);
     super.dispose();
+    widget.onDisposed?.call();
   }
 
   @override

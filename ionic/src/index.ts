@@ -25,7 +25,14 @@
 // on `import '@telybot/capacitor'` from Node — an Angular Universal or any
 // other prerender step, which `embedWidget()` explicitly supports. TypeScript
 // resolves `./config.js` to `./config.ts` at build time, so this costs nothing.
-import { assertClientId, chatUrl, normaliseBaseUrl, warn } from './config.js';
+import {
+  assertClientId,
+  capacitorBridge,
+  chatUrl,
+  isNativePlatform,
+  normaliseBaseUrl,
+  warn,
+} from './config.js';
 
 export { DEFAULT_BASE_URL, chatUrl } from './config.js';
 export * from './embed.js';
@@ -106,16 +113,16 @@ interface PluginListenerLike {
 
 /** How the current chat surface was presented, which decides what we can observe. */
 type Surface =
-  /** `@capacitor/browser`. Closable on iOS, and its dismissal is observable. */
+  /** `@capacitor/browser`, on a device. Closable, and its dismissal is observable. */
   | 'capacitor-browser'
-  /** A window we hold a handle to. Closable, and `closed` tells us the truth. */
-  | 'window'
-  /** Handed to the OS with no handle back. It opened; we can see nothing else. */
+  /**
+   * Handed to the OS or to a browser tab with no handle back. It opened; we
+   * can see nothing else.
+   */
   | 'handed-off';
 
 let config: { clientId: string; baseUrl: string } | null = null;
 let surface: Surface | null = null;
-let popup: Window | null = null;
 let presented = false;
 let finishedListenerAttached = false;
 // One self-registration attempt per app run, and the proxy it produced.
@@ -123,12 +130,6 @@ let finishedListenerAttached = false;
 // close() resolves the plugin again on every call.
 let registrationAttempted = false;
 let selfRegistered: CapacitorBrowserLike | null = null;
-
-function capacitorBridge(): Record<string, any> | null {
-  if (typeof window === 'undefined') return null;
-  const bridge = (window as unknown as { Capacitor?: Record<string, any> }).Capacitor;
-  return bridge ?? null;
-}
 
 /**
  * Finds the Browser plugin on the Capacitor bridge, synchronously.
@@ -142,13 +143,16 @@ function capacitorBridge(): Record<string, any> | null {
  *     still runs inside the click that triggered it. Any `await` before
  *     `window.open` spends the user gesture and the browser blocks the popup.
  *
- * Returns null on the web unless the app imported `@capacitor/browser`
- * somewhere (importing it is what registers its web implementation) — which is
- * fine, because on the web a new tab is the better surface anyway.
+ * Always null on the web, even when the app imported `@capacitor/browser` and
+ * so registered its web implementation: that one opens a window it keeps to
+ * itself, never emits `browserFinished` (so `isShowing` stayed true after the
+ * customer closed the tab) and resolves when the popup was blocked. The
+ * `window.open` path below tells a blocked popup from an opened tab, and
+ * reports a tab as what it is: out of this page's sight.
  */
 function resolveBrowser(): CapacitorBrowserLike | null {
   const bridge = capacitorBridge();
-  if (!bridge) return null;
+  if (!bridge || !isNativePlatform()) return null;
 
   const registered = bridge.Plugins?.Browser;
   if (registered && typeof registered.open === 'function') return registered as CapacitorBrowserLike;
@@ -161,14 +165,15 @@ function resolveBrowser(): CapacitorBrowserLike | null {
   // cap sync` alone left us silently on the window.open path — no close(), no
   // isShowing. So register it ourselves.
   //
-  // Only on a native platform, and only when `PluginHeaders` says the native
-  // side is really there. Both guards matter: registering claims the name (a
-  // later import gets our proxy back plus a console warning), and our proxy
-  // carries no web implementation. On native it does not need one — the
-  // header routes every call to the native plugin — and on the web we never
-  // register, so an app that does import the plugin still gets its own.
+  // Only on a native platform (checked above), and only when `PluginHeaders`
+  // says the native side is really there. Both guards matter: registering
+  // claims the name (a later import gets our proxy back plus a console
+  // warning), and our proxy carries no web implementation. On native it does
+  // not need one — the header routes every call to the native plugin — and on
+  // the web we never register, so an app that does import the plugin still
+  // gets its own.
   if (selfRegistered) return selfRegistered;
-  if (registrationAttempted || !isNativePlatform()) return null;
+  if (registrationAttempted) return null;
   registrationAttempted = true;
   try {
     if (typeof bridge.registerPlugin !== 'function') return null;
@@ -186,30 +191,7 @@ function resolveBrowser(): CapacitorBrowserLike | null {
   }
 }
 
-function isNativePlatform(): boolean {
-  const bridge = capacitorBridge();
-  if (!bridge) return false;
-  try {
-    if (typeof bridge.isNativePlatform === 'function') return Boolean(bridge.isNativePlatform());
-    return Boolean(bridge.isNative);
-  } catch {
-    return false;
-  }
-}
-
-function windowStillOpen(): boolean {
-  try {
-    return Boolean(popup) && !popup!.closed;
-  } catch {
-    // `closed` is readable cross-origin, but a torn-down window can still
-    // throw. Treating that as closed is the safe direction: it under-reports
-    // rather than leaving `isShowing` stuck true forever.
-    return false;
-  }
-}
-
 function currentlyShowing(): boolean {
-  if (surface === 'window') return windowStillOpen();
   return presented;
 }
 
@@ -230,7 +212,8 @@ function init(clientId: string, baseUrl?: string): void {
  *
  * Resolves `true` when a chat surface was opened, `false` when it was not.
  * It does not reject: a host app should not have to wrap its Chat button in a
- * try/catch. When it resolves `false`, show your own "couldn't open chat, try
+ * try/catch. It does throw, at once, for a mistake in your own source: a
+ * malformed client id, a refused `baseUrl`, or no client id at all. When it resolves `false`, show your own "couldn't open chat, try
  * again" — that retry has to live in your UI, because this call hands off to
  * the OS and has no UI of its own to put one in.
  *
@@ -327,33 +310,31 @@ function openViaWindow(url: string): boolean {
   }
 
   const handle = window.open(url, '_blank');
-  if (handle) {
+  if (handle && handle !== window) {
     try {
       // Sever the back-reference without passing the "noopener" feature: that
-      // feature makes window.open return null, and this handle is the only
-      // thing that can ever make close() work. The chat page links out, so
+      // feature makes window.open return null, and a null handle is how a
+      // blocked popup is told from an opened one. The chat page links out, so
       // whatever the customer reaches from there must not hold a reference
       // into the host app's window.
       handle.opener = null;
     } catch {
       // Cross-origin already denied it the reference. Nothing to do.
     }
-    popup = handle;
-    surface = 'window';
-    presented = true;
-    return true;
   }
-
-  // Null handle means one of two very different things, and the Capacitor
-  // bridge is what tells them apart.
-  if (isNativePlatform()) {
-    // The bridge took the URL and opened the system browser. It succeeded; we
-    // simply cannot see the result, so isShowing reports false rather than
-    // guessing. Install @capacitor/browser to get an observable, closable
-    // surface instead.
+  // Whatever came back, nothing here can be watched or closed:
+  //  - a browser tab: the chat page is served with a Cross-Origin-Opener-Policy
+  //    that puts it in a browsing context group of its own, so from the moment
+  //    it loads this handle reads `closed` and its `close()` does nothing;
+  //  - a WebView without multiple-window support (Capacitor's on Android) hands
+  //    back the app's own window;
+  //  - a null handle on a device is the bridge having passed the URL to the
+  //    system browser. Install @capacitor/browser there for a surface that can
+  //    be observed and closed.
+  // So it opened, and isShowing reports false rather than guessing.
+  if (handle || isNativePlatform()) {
     surface = 'handed-off';
     presented = false;
-    popup = null;
     return true;
   }
 
@@ -367,30 +348,13 @@ function openViaWindow(url: string): boolean {
 /**
  * Close the chat.
  *
- * Resolves `true` only when the surface actually went away. It resolves
- * `false` rather than throwing when the platform will not let us: an Android
- * Custom Tab belongs to the customer's Back gesture, not to the app that
- * launched it, and a URL handed to the system browser has left this process
- * entirely. Both are platform facts, not conditions a host app can recover
- * from, so neither is worth an exception.
+ * Resolves `true` when the surface went away. It resolves `false` rather than
+ * throwing when the platform will not let us: `@capacitor/browser` before 5.2
+ * cannot close an Android Custom Tab, and a URL handed to the system browser
+ * has left this process entirely. Both are platform facts, not conditions a
+ * host app can recover from, so neither is worth an exception.
  */
 function close(): Promise<boolean> {
-  if (surface === 'window') {
-    try {
-      popup?.close();
-    } catch {
-      // A cross-origin window that navigated away can refuse. Fall through to
-      // the check below, which reports what actually happened.
-    }
-    const closed = !windowStillOpen();
-    if (closed) {
-      popup = null;
-      presented = false;
-      surface = null;
-    }
-    return Promise.resolve(closed);
-  }
-
   if (surface === 'capacitor-browser') {
     const browser = resolveBrowser();
     if (!browser) return Promise.resolve(false);

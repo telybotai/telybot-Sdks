@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'owner.dart';
+
 /// A reply from the business that arrives while the chat is closed.
 ///
 /// A customer who asked for a person leaves their details and closes the chat;
@@ -23,11 +25,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// here moves the page's place: the page does that when it draws the reply,
 /// and sends the list back. Only a chat on screen counts as the customer having
 /// seen it — one loaded out of sight draws the reply all the same.
+///
+/// The list and the unread mark are one customer's: another `setUser`, or a
+/// sign-out, takes them ([userSaid]).
 class TelyBotReplies with WidgetsBindingObserver {
   TelyBotReplies._();
 
   /// The one watcher; `TelyBot` and every chat talk to it.
   static final TelyBotReplies instance = TelyBotReplies._();
+
+  /// A watcher of its own, as a fresh app process has.
+  @visibleForTesting
+  static TelyBotReplies fresh() => TelyBotReplies._();
 
   static const int _maxWaits = 3;
   static const Duration _ttl = Duration(days: 14);
@@ -64,6 +73,18 @@ class TelyBotReplies with WidgetsBindingObserver {
   DateTime _lastLook = DateTime.fromMillisecondsSinceEpoch(0);
   bool _observing = false;
   int _onScreen = 0;
+  final TelyBotOwner _owner = TelyBotOwner();
+
+  /// setUser and clearUser as they were called, ahead of their turn in
+  /// [_queue]: until then, what is listed for the customer before is told to
+  /// nobody (see [_stale]).
+  String? _latest;
+  bool _said = false;
+  int _forgetting = 0;
+
+  /// The list in hand is not the latest customer's: a look started by `init`
+  /// runs before the `setUser` that follows it has had its turn.
+  bool get _stale => _forgetting > 0 || (_said && _owner.mark != null && _owner.mark != _latest);
 
   /// Every change to the list runs after the one before it: a page update
   /// that lands while a look is waiting on the network must not be undone
@@ -104,6 +125,28 @@ class TelyBotReplies with WidgetsBindingObserver {
       WidgetsFlutterBinding.ensureInitialized().addObserver(this);
     }
     look(forced: false);
+  }
+
+  /// `TelyBot.setUser` and `clearUser`, as marks ([ownerMark]). The same
+  /// customer keeps what is waiting; another one, or a sign-out, takes it and
+  /// the unread mark. The page lists the next customer's own. May come before
+  /// [start].
+  void userSaid(String? previous, String? next, {required bool signedOut}) {
+    final bool leaving = forgetsWaits(_owner.mark, previous, next, signedOut: signedOut);
+    _said = true;
+    _latest = next;
+    if (leaving) _forgetting++;
+    if (leaving || _stale) {
+      // Not from here, as in chatAppeared: this can be called inside a build.
+      scheduleMicrotask(() => unread.value = false);
+    }
+    _run(() async {
+      if (leaving) _forgetting--;
+      if (_owner.userSaid(previous, next, signedOut: signedOut)) {
+        _waits = <_Wait>[];
+      }
+      await _settle();
+    });
   }
 
   @override
@@ -157,6 +200,7 @@ class TelyBotReplies with WidgetsBindingObserver {
         w.told = _later(p.told, w.at);
       }
       _waits = parsed;
+      _owner.listed();
       await _settle();
       // Not held to once a minute: the page's own poll, every 12 seconds, is
       // what bounds it.
@@ -204,8 +248,9 @@ class TelyBotReplies with WidgetsBindingObserver {
   /// Unread: a person wrote past the customer's place, and no chat is on
   /// screen to show it.
   Future<void> _settle() async {
-    unread.value =
-        _onScreen == 0 && _waits.any((_Wait w) => w.told.compareTo(w.at) > 0);
+    unread.value = _onScreen == 0 &&
+        !_stale &&
+        _waits.any((_Wait w) => w.told.compareTo(w.at) > 0);
     await _save();
   }
 
@@ -218,7 +263,7 @@ class TelyBotReplies with WidgetsBindingObserver {
     _waits.removeWhere(
         (_Wait w) => now.millisecondsSinceEpoch - w.t >= _ttl.inMilliseconds);
     if (_waits.length != before) await _settle();
-    if (_waits.isEmpty || _onScreen > 0) return;
+    if (_waits.isEmpty || _onScreen > 0 || _stale) return;
     if (limit > Duration.zero && now.difference(_lastLook) < limit) {
       return;
     }
@@ -243,6 +288,8 @@ class TelyBotReplies with WidgetsBindingObserver {
         fresh = true;
       }
     }
+    // Signed out or switched while we were asking: nobody is told.
+    if (_stale) return;
     await _settle();
     // The customer opened the chat while we were asking: they are reading it.
     if (fresh && _onScreen == 0 && unread.value) onReply?.call();
@@ -283,15 +330,17 @@ class TelyBotReplies with WidgetsBindingObserver {
     unread.value = false;
     final String? key = _key;
     if (key == null) return;
+    String? storedOwner;
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       final String? raw = prefs.getString(key);
-      if (raw == null) return;
-      final Object? json = jsonDecode(raw);
-      if (json is! Map || json['root'] != _root) return;
-      final Object? list = json['waits'];
-      if (list is! List) return;
-      for (final Object? item in list.take(_maxWaits)) {
+      final Object? json = raw == null ? null : jsonDecode(raw);
+      final Object? list = json is Map && json['root'] == _root ? json['waits'] : null;
+      if (json is Map && list is List) {
+        final Object? owner = json['owner'];
+        if (owner is String && owner.isNotEmpty) storedOwner = owner;
+      }
+      for (final Object? item in list is List ? list.take(_maxWaits) : const <Object?>[]) {
         if (item is! Map) continue;
         final Object? c = item['c'];
         final Object? at = item['at'];
@@ -307,11 +356,17 @@ class TelyBotReplies with WidgetsBindingObserver {
             page is String && _time.hasMatch(page) ? _later(page, at) : at;
         _waits.add(_Wait(c, at, p, t.toInt(), _later(told, p)));
       }
-      unread.value =
-          _onScreen == 0 && _waits.any((_Wait w) => w.told.compareTo(w.at) > 0);
     } catch (e) {
       debugPrint('TelyBot: discarding an unreadable reply list: $e');
     }
+    // Another customer's, or one signed out before it could be read.
+    if (_owner.read(storedOwner)) {
+      _waits = <_Wait>[];
+      await _save();
+    }
+    unread.value = _onScreen == 0 &&
+        !_stale &&
+        _waits.any((_Wait w) => w.told.compareTo(w.at) > 0);
   }
 
   Future<void> _save() async {
@@ -327,6 +382,8 @@ class TelyBotReplies with WidgetsBindingObserver {
         key,
         jsonEncode(<String, Object?>{
           'root': _root,
+          // Left out for a visitor's.
+          if (_owner.mark != null) 'owner': _owner.mark,
           'waits': <Map<String, Object>>[
             for (final _Wait w in _waits)
               <String, Object>{

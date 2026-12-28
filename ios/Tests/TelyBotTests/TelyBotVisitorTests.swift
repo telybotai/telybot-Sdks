@@ -64,6 +64,9 @@ final class TelyBotVisitorTests: XCTestCase {
         XCTAssertNil(TelyBotVisitor(name: nil, phone: "1234567", email: nil), "7 digits")
         XCTAssertNil(TelyBotVisitor(name: nil, phone: "1234567890123456", email: nil), "16 digits")
         XCTAssertNil(TelyBotVisitor(name: nil, phone: "+0 1234 5678", email: nil), "no country code starts with 0")
+        XCTAssertNil(TelyBotVisitor(name: nil, phone: "+(0)12345678", email: nil), "the first digit after + is 0")
+        XCTAssertNil(TelyBotVisitor(name: nil, phone: "+ 012345678", email: nil))
+        XCTAssertEqual(TelyBotVisitor(name: nil, phone: "012345678", email: nil)?.phone, "012345678", "a local number")
         XCTAssertNil(TelyBotVisitor(name: nil, phone: "12345678 ext 9", email: nil))
         XCTAssertNil(TelyBotVisitor(name: nil, phone: "1-2-3-4-5-6-7-8" + String(repeating: " ", count: 20) + "9", email: nil), "over 32")
     }

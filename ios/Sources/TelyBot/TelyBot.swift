@@ -1,11 +1,33 @@
 #if canImport(UIKit)
 import UIKit
 
+/// What an embedded chat (`makeChatViewController`) can be asked, as the Android SDK's
+/// `TelyBotView` can.
+///
+/// ```swift
+/// (chat as? TelyBotChatControlling)?.prefill("Is this in stock?")
+/// ```
+@MainActor
+public protocol TelyBotChatControlling: AnyObject {
+    /// Puts `question` in the chat's message box, unsent. On a chat that has not loaded
+    /// yet it is kept and put there once it has.
+    func prefill(_ question: String)
+
+    /// Loads the chat page again (the conversation itself is kept).
+    func reload()
+
+    /// Whether this chat is the one the customer is looking at. `true` by default; set
+    /// it `false` while the chat stays on screen as far as UIKit knows but is out of
+    /// sight (covered by your own view, a pager's neighbour), and `true` again after.
+    /// While `false`, replies count as unread.
+    var active: Bool { get set }
+}
+
 /// The whole public surface of the SDK.
 ///
 /// `TelyBot` presents one screen: a sheet containing a `WKWebView` pointed at
-/// `{baseUrl}/chat/{clientId}`. There is no message API and no identity call here. The
-/// one unread signal, `hasUnreadReply`, is a reply from a person at the business that
+/// `{baseUrl}/chat/{clientId}`. There is no message API here. The one identity call,
+/// `setUser`, carries a token your own server signed. The one unread signal, `hasUnreadReply`, is a reply from a person at the business that
 /// the chat has not shown yet — something the server can answer honestly.
 ///
 /// Call these from the main thread. Calls that arrive on another thread are hopped to
@@ -166,9 +188,9 @@ public enum TelyBot {
     /// dropped whole, never shortened: a name of up to 80 characters, a phone number of
     /// 8–15 digits (with spaces and `+ - ( ) .`, not starting `+0`), an email address of
     /// up to 254. Applies to every chat open now, embedded ones included, and every one
-    /// after.
+    /// after. The same details again change nothing.
     public static func setVisitor(name: String? = nil, phone: String? = nil, email: String? = nil) {
-        state.visitor = TelyBotVisitor(name: name, phone: phone, email: email)
+        guard state.replaceVisitor(TelyBotVisitor(name: name, phone: phone, email: email)) else { return }
         onMain {
             NotificationCenter.default.post(name: TelyBotViewController.visitorChanged, object: nil)
         }
@@ -188,16 +210,36 @@ public enum TelyBot {
     /// memory only. Sign it with HS256, `sub` = the customer's id in your system, `exp`
     /// within thirty days; pass a fresh one when it is about to expire. `nil` or
     /// anything that is not a JWT forgets it — call `clearUser()` on sign-out.
+    ///
+    /// Kept in memory only: call it after every app launch, BEFORE a chat is opened. A
+    /// chat opened without it after a signed-in one is read as a sign-out.
+    ///
+    /// A fresh token for the same customer (the same `sub`) keeps the replies waiting
+    /// (`hasUnreadReply`); another customer's, or none, forgets them.
     public static func setUser(_ token: String?) {
-        state.userToken = TelyBotUser.clean(token)
+        replaceUser(TelyBotUser.clean(token), signedOut: false)
+    }
+
+    /// Forgets `setUser`'s token — call it when the customer signs out. The replies
+    /// waiting go too, those of an earlier launch included.
+    public static func clearUser() {
+        replaceUser(nil, signedOut: true)
+    }
+
+    private static func replaceUser(_ next: String?, signedOut: Bool) {
+        let previous = state.replaceUserToken(next)
+        // The same token again is no news; no token at all may still find an earlier
+        // launch's replies on the device.
+        if previous == next && next != nil { return }
+        TelyBotReplies.shared.userSaid(
+            previous: TelyBotRules.ownerMark(previous),
+            next: TelyBotRules.ownerMark(next),
+            signedOut: signedOut
+        )
+        guard previous != next else { return }
         onMain {
             NotificationCenter.default.post(name: TelyBotViewController.visitorChanged, object: nil)
         }
-    }
-
-    /// Forgets `setUser`'s token — call it when the customer signs out.
-    public static func clearUser() {
-        setUser(nil)
     }
 
     /// The token from `setUser`, cleaned; `nil` for none.
@@ -222,6 +264,9 @@ public enum TelyBot {
     /// below the top safe area (a navigation bar, the status bar) and pads itself above a
     /// tab bar or the home indicator, and it moves out of the keyboard's way itself. In
     /// SwiftUI, use `TelyBotView`.
+    ///
+    /// The controller conforms to `TelyBotChatControlling`:
+    /// `(chat as? TelyBotChatControlling)?.prefill("Is this in stock?")`.
     ///
     /// - Parameter question: optional, as in `show(from:question:)`.
     /// - Returns: `nil` before a successful `initialize(clientId:)`.
@@ -333,12 +378,29 @@ private final class TelyBotState: @unchecked Sendable {
     private var storedUserToken: String?
 
     var userToken: String? {
-        get { lock.lock(); defer { lock.unlock() }; return storedUserToken }
-        set { lock.lock(); storedUserToken = newValue; lock.unlock() }
+        lock.lock(); defer { lock.unlock() }
+        return storedUserToken
     }
+
+    /// Returns the token it replaced.
+    func replaceUserToken(_ next: String?) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        let previous = storedUserToken
+        storedUserToken = next
+        return previous
+    }
+
     var visitor: TelyBotVisitor? {
-        get { lock.lock(); defer { lock.unlock() }; return storedVisitor }
-        set { lock.lock(); storedVisitor = newValue; lock.unlock() }
+        lock.lock(); defer { lock.unlock() }
+        return storedVisitor
+    }
+
+    /// `false` when nothing changed.
+    func replaceVisitor(_ next: TelyBotVisitor?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard storedVisitor != next else { return false }
+        storedVisitor = next
+        return true
     }
 }
 

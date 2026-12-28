@@ -13,9 +13,9 @@ chat would mean waiting for an App Store review before a shop's new opening hour
 reached the people asking about them.
 
 * iOS 15+, Swift 5.9+ (and Swift 6)
-* Zero dependencies. No analytics, no device identifiers, nothing added to your app's
-  privacy report by this SDK.
-* Four calls: `initialize`, `show`, `dismiss`, `isShowing`.
+* Zero dependencies. No analytics, no device identifiers, no tracking. It ships a privacy
+  manifest listing what the chat sends to Telybot for the business (below).
+* Two calls to get a chat on screen: `initialize` and `show`.
 
 ## Install
 
@@ -72,6 +72,9 @@ the active window; pass one explicitly if you would rather choose:
 | `isShowing` | Whether the chat is on screen right now, including after a swipe-down. |
 | `onShow`, `onDismiss` | Optional closures, called on the main thread when the sheet appears and when it has gone. |
 | `makeChatViewController(question:)` | The chat as a view controller for one of your own screens (below). |
+| `setVisitor(name:phone:email:)`, `clearVisitor()` | Your signed-in customer, offered in the chat's forms (below). |
+| `setUser(_:)`, `clearUser()` | Your signed-in customer, proven by a token your server signed (below). |
+| `onReply`, `hasUnreadReply`, `checkForReplies()` | A reply from the business while the chat is closed (below). |
 
 Your client id is under **Install** in the [Telybot
 dashboard](https://telybot.com/app/).
@@ -94,9 +97,18 @@ TelyBot.setVisitor(name: user.name, phone: user.phone, email: user.email)  // an
 // Proven, not just offered: a JWT your server signed with the bot's identity secret
 // (Your bot → Actions → Security → Verified visitors), sub = the customer's id, exp within thirty days.
 TelyBot.setUser(tokenFromYourServer)
-TelyBot.clearUser()   // on sign-out
-TelyBot.clearVisitor()                                                      // on sign-out
+
+// On sign-out:
+TelyBot.clearUser()
+TelyBot.clearVisitor()
 ```
+
+**Call `setUser` after every app launch, before a chat is opened** (before `show()`, and
+before you create an embedded chat). The token is kept in memory only, and a chat that
+opens without one after a signed-in chat is read as a sign-out: the stored conversation is
+dropped. A refreshed token for the same customer (the same `sub`) keeps their waiting reply;
+switching to another customer or signing out, even after an app restart, clears it
+(`hasUnreadReply` goes back to `false`).
 
 The chat then does not ask what your app already knows. The details are **offered, never
 sent**: they appear in "talk to a person", an order, a booking, and a welcome question for
@@ -104,7 +116,8 @@ a name, a phone number or an email, and the customer submits them. Until then no
 leaves the phone — they travel in the URL's #fragment. They are your app's word, not a
 verified identity. A value that does not look like what it claims is dropped whole,
 never shortened: a name of up to 80 characters, a phone number of 8–15 digits (spaces
-and `+ - ( ) .` allowed, not starting `+0`), an email address of up to 254 characters.
+and `+ - ( ) .` allowed; after a `+` the first digit is not `0`), an email address of up to
+254 characters.
 Both calls reach every chat open now — the sheet and embedded chats
 (`makeChatViewController`, `TelyBotView`) alike, one still loading included — and
 every one after.
@@ -124,7 +137,8 @@ TelyBot.onShow = { chatButton.hideBadge() }
 The SDK asks when your app comes to the foreground — once a minute at most, and only for
 chats in which the customer asked for a person in the last 14 days.
 `TelyBot.checkForReplies()` asks now (once in 10 seconds at most). `hasUnreadReply` stays
-`true` until the customer opens the chat (the sheet, or an embedded chat on screen), which
+`true` until the customer opens the chat (the sheet, or an embedded chat on screen that has
+loaded), which
 shows the reply. An embedded chat that is loaded but not on screen — in a tab that is not
 selected — may draw the reply, but that does not count as seen: the SDK asks at once, and
 you get `onReply` for it like any other. The list of chats to ask about is the page's
@@ -152,6 +166,23 @@ Button("Chat with us") { showChat = true }
     .telyBot(isPresented: $showChat)
 ```
 
+The embedded chat can be driven as Android's `TelyBotView` can:
+
+```swift
+let chat = TelyBot.makeChatViewController()
+(chat as? TelyBotChatControlling)?.prefill("Is this in stock?")   // into the message box, unsent
+(chat as? TelyBotChatControlling)?.reload()                       // load the page again
+(chat as? TelyBotChatControlling)?.active = false                 // on screen, but not in front
+
+// SwiftUI
+TelyBotView(active: selectedTab == .help)
+```
+
+`active` is `true` by default. Set it `false` while the chat stays up as far as UIKit knows but
+the customer cannot see it (covered by a view of your own, a page of a pager that is not
+selected), so that a reply it draws still counts as unread. A view controller that has really
+disappeared needs nothing from you.
+
 Embedded, the chat has no close button — your screen's navigation is the way out. It
 starts below a navigation bar, pads itself above a tab bar and the home indicator, and
 moves out of the keyboard's way itself. `isShowing`, `onShow` and `onDismiss` describe
@@ -174,7 +205,8 @@ that host.
 
 A base that redirects to its own host or its `www.` form — `http` to `https`, apex to
 `www.` — is followed while the chat is first loading, and the redirected address becomes
-the chat's own. A redirect to any other host shows the retry screen (2.1.0), so point
+the chat's own, as long as it keeps the port and the chat page's path. A redirect anywhere
+else (another host, another path, down to `http`) shows the retry screen, so point
 `baseUrl` at the final origin. Only `http`, `https`, `mailto`, `tel`, `sms`, `whatsapp`,
 `upi`, `geo` and `maps` links are handed to the system; any other scheme is not opened.
 
@@ -182,12 +214,12 @@ the chat's own. A redirect to any other host shows the retry screen (2.1.0), so 
 
 The owner sets the Theme (Match the visitor / Always light / Always dark) in the
 dashboard, and the hosted page resolves it — it is the page that knows. The page reports
-the result to the sheet, which then matches it: dark background `#0b1220` with light
-status-bar text, or light background `#f7f8fc` with dark text, on the loading cover, the
-retry screen and the close button. Until the page reports, the sheet follows the
-device's appearance, which is what "Match the visitor" means; a "Match the visitor" bot
-also flips with the device while it is open. There is no theme property on the SDK — a
-host app cannot override what the owner chose.
+the result to the chat screen. For an always light or always dark bot the screen matches it:
+dark background `#0b1220` with light status-bar text, or light background `#f7f8fc` with
+dark text, on the loading cover, the retry screen and the close button. For "Match the
+visitor", and until the page reports, it follows the device's appearance, and flips with it
+while it is open. The loading spinner and the Try again button take the bot's accent colour.
+There is no theme property on the SDK — a host app cannot override what the owner chose.
 
 ### A bad client id fails loudly
 
@@ -238,15 +270,22 @@ not make this SDK use the camera, and it still reads no device identifier.
   full-bleed and pads its own content out of the notch and the home indicator.
 * **The conversation survives.** DOM storage is kept in the persistent website data
   store, so closing the sheet — or the app — does not start a new conversation.
-* **Failures show a retry, never an exception.** A dead network shows a retry screen. A
-  web content process killed in the background reloads instead of leaving a blank
-  sheet.
+* **Failures show a retry, never an exception.** A dead network, an error status from the
+  server or a certificate the phone does not trust shows a retry screen saying which. Once
+  the chat is up, a later failure leaves the conversation where it is. A web content process
+  killed in the background reloads instead of leaving a blank sheet; killed again within a
+  minute, it shows the retry screen instead of looping. A link no app on the device can open
+  says so.
 * **A privacy manifest ships with it** (`PrivacyInfo.xcprivacy`, from 0.2.0): no
   tracking, no tracking domains, no required-reason API. It lists what the chat sends
-  to Telybot for the business — the conversation, attached photos and documents, and the
-  name, email, phone and address an order, a booking or the contact form asks for — all
-  for app functionality. Xcode's privacy report for your app includes it; your App Store
-  privacy label should say the same.
+  to Telybot for the business — the conversation, attached photos and documents, orders and
+  bookings, the name, email, phone and address an order, a booking or the contact form
+  asks for, and your customer's user id when you pass `setUser` — all for app
+  functionality. They are declared as linked to the customer's identity, because with
+  `setUser` the server attaches their id, email and name to the conversation. Xcode's
+  privacy report for your app includes it; your App Store privacy label should say the
+  same (if you never call `setUser` you collect no user id through this SDK, and the
+  conversation is linked to a person only by what they type into it).
 * **Swift 6 ready.** It builds clean in Swift 6 language mode as well as Swift 5 (the
   package itself still declares tools 5.9, so it builds wherever it did).
 
@@ -275,9 +314,9 @@ All of this is the hosted page's, so it reaches your app without an SDK update:
   nothing else.
 * **No push notifications.** A reply that arrives while your app is closed is noticed
   when the app is next opened (`onReply`, above), not before.
-* **No message or user-identity API.** Not "coming soon" — absent, because nothing
-  behind them works end to end yet. `setVisitor` offers details to the customer; it
-  does not tell the server who they are.
+* **No message API.** Not "coming soon" — absent, because nothing behind it works end to
+  end yet. The only thing your app asserts to the server is `setUser`'s token, signed by
+  your own server; `setVisitor` offers details to the customer and tells the server nothing.
 * **Theming is the dashboard's.** There is no theme property on the SDK. The owner
   picks light, dark or "match the visitor" once in the dashboard; the page resolves it
   and the sheet follows the page (see Theme above). Everything else about how the chat
@@ -298,7 +337,8 @@ All of this is the hosted page's, so it reaches your app without an SDK update:
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 ```
 
-Pure unit tests over client-id validation, URL building, the visitor's cleaning and the
+Pure unit tests over client-id validation, URL building, the chat screen's rules, the
+visitor's cleaning and the
 reply check's rules (its requests go to a stand-in, not the network) — no simulator, no
 host app.
 An Xcode toolchain is still required: the Command Line Tools ship no XCTest, so a bare

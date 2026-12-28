@@ -9,6 +9,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 
 /**
  * Opens the system file chooser for the chat's attach button (CONTRACT rule 9) from the Activity
@@ -43,11 +44,11 @@ class TelyBotPickerFragment : Fragment() {
             startActivityForResult(chooser, REQUEST_CODE)
         } catch (noApp: ActivityNotFoundException) {
             Log.w(TelyBot.TAG, "No app on this device can pick a file", noApp)
-            answer(null)
+            cannotPick()
         } catch (refused: RuntimeException) {
             // Built from a web page's accept list; startActivity has more ways to throw than one.
             Log.w(TelyBot.TAG, "Refused to open the file picker", refused)
-            answer(null)
+            cannotPick()
         }
     }
 
@@ -63,6 +64,12 @@ class TelyBotPickerFragment : Fragment() {
         // Torn down without an answer (the host screen closed with the chooser up): a cancel.
         if (!answered && activity?.isChangingConfigurations != true) deliver(requestId(), null)
         super.onDestroy()
+    }
+
+    /** A tap that opens nothing has to say why. */
+    private fun cannotPick() {
+        activity?.let { Toast.makeText(it, TelyBotRules.MSG_NO_FILE_PICKER, Toast.LENGTH_SHORT).show() }
+        answer(null)
     }
 
     private fun requestId(): Int = arguments?.getInt(ARG_REQUEST) ?: 0

@@ -57,6 +57,13 @@ final class TelyBotWaitsTests: XCTestCase {
         XCTAssertFalse(TelyBotWait.anyUnseen(shown))
     }
 
+    func testAChatThatHasNotRenderedHasShownNothing() {
+        let unseen = [wait(at: a0, page: a1, told: a1)]
+        XCTAssertEqual(TelyBotWait.seen(unseen, rendered: false), unseen, "offline: the reply stays unseen")
+        XCTAssertTrue(TelyBotWait.anyUnseen(TelyBotWait.seen(unseen, rendered: false)))
+        XCTAssertFalse(TelyBotWait.anyUnseen(TelyBotWait.seen(unseen, rendered: true)))
+    }
+
     func testAHiddenChatDoesNotRaiseWhatWasTold() {
         let hidden = TelyBotWait.merged([wait(at: a0, page: a1, told: a1)], with: incoming(a2), fromOnScreen: false)
         XCTAssertEqual(hidden.first?.told, a1, "kept, never raised to the page's place")

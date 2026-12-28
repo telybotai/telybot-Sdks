@@ -95,12 +95,13 @@ final class TelyBotConfigurationTests: XCTestCase {
         let allowed = ["http://localhost:3000", "http://dev.localhost", "http://macbook.local:3000",
                        "http://127.0.0.1:3000", "http://10.0.2.2:8080", "http://172.16.0.4", "http://172.31.255.1",
                        "http://192.168.1.5:3000", "http://169.254.10.1", "http://[::1]:3000", "http://[fd12::1]",
-                       "https://example.com"]
+                       "http://192.168.0.10", "http://10.0.0.0", "https://example.com"]
         for baseUrl in allowed {
             XCTAssertNoThrow(try TelyBotConfiguration(clientId: "tb_live_3f9a2c81", baseUrl: baseUrl), baseUrl)
         }
         let refused = ["http://example.com", "http://telybot.com", "http://172.32.0.1", "http://8.8.8.8",
-                       "http://127.0.0.1.example.com", "http://localhost.example.com", "http://[2001:db8::1]"]
+                       "http://127.0.0.1.example.com", "http://localhost.example.com", "http://[2001:db8::1]",
+                       "http://010.1.1.1", "http://172.016.0.1", "http://0127.0.0.1"]
         for baseUrl in refused {
             XCTAssertThrowsError(try TelyBotConfiguration(clientId: "tb_live_3f9a2c81", baseUrl: baseUrl), baseUrl)
         }

@@ -46,10 +46,9 @@ it here.`
   answer.
 * No push notifications.
 * No third-party libraries, no tracking pixels, no device fingerprinting, no
-  cookies. The widget keeps a few things in the visitor's own browser,
-  described under "External services". The one thing reported without a
-  visitor writing anything is that the widget loaded, so your dashboard can tell
-  you your bot is installed.
+  cookies. The widget keeps a few things in the visitor's own browser, and
+  reports some things without the visitor writing anything; both are described
+  under "External services".
 * No link to us on your site unless you ask for one. The chat can show a
   "Powered by Telybot" credit at the foot of its panel, and it is off until you
   tick the box on the settings screen.
@@ -62,37 +61,73 @@ it here.`
 
 = External services =
 
-This plugin loads a script from Telybot and the bot answers from Telybot's API, so
-some data leaves the visitor's browser. Nothing leaves your server.
+This plugin relies on Telybot (https://telybot.com), a hosted service that runs
+your chat assistant: it draws the chat, answers visitors' questions, and passes
+what they send to your Telybot dashboard. It needs a Telybot account. Until you
+save your client id, the plugin adds nothing to your pages.
 
-The script is loaded from `https://telybot.com/widget.js` (or from
-whichever host you configure — see the FAQ). Once running, the visitor's browser
-makes four kinds of request to that same host:
+The visitor's browser loads the chat script from
+`https://telybot.com/widget.js` (or from the host you configure, see the FAQ)
+and talks to that same host. The plugin itself sends nothing from your web
+server. As with any web request, Telybot's server logs receive the visitor's IP
+address, browser details and the time.
 
-1. It fetches your bot's public settings — greeting, colour, launcher label —
-   using your client id.
-2. It records that your widget loaded, sending the path of the page it loaded
-   on. This is the "your bot is live" confirmation on your dashboard, which
-   keeps your site's domain and the time — not the path, and nothing about the
-   visitor.
-3. When a visitor sends a message, it posts that message and a conversation id.
-4. If your bot offers "Talk to a person" (a toggle in your dashboard) and a
-   visitor chooses to fill in that form, what they typed — their email or
-   phone, any name and message they added — is sent to Telybot together with the
-   conversation id, the last question they asked the bot, and the full address
-   of the page they were on (unlike the load ping above, this one does include
-   the page URL). It is stored so you can reply from your dashboard's Leads
-   screen, and it is sent only when the visitor presses Send on that form.
+**When a page of your site loads**, before the visitor does anything:
 
-The widget keeps a few things in the visitor's browser, never in a cookie and
-never read by this plugin: the conversation id for as long as the browser tab
-is open (moving between your pages keeps the chat; closing the tab ends it),
-references to the visitor's own orders and bookings, and what they typed at
-checkout, for 24 hours. It also keeps a random id that means nothing outside
-your site and is sent with each chat, so your dashboard can show that separate
-chats came from the same browser. That id is not created when the browser
-sends Do Not Track or Global Privacy Control. Telybot's privacy policy lists
-each item and how long it is kept.
+* The chat script is downloaded, and your bot's settings (greeting, colours,
+  what it offers) and logo are fetched using your client id.
+* Telybot is told that the widget loaded, with the path of the page. Your
+  dashboard uses this to show that your bot is installed; it keeps your site's
+  domain and the time.
+
+**When the visitor opens and uses the chat** (or sees a chat placed inside a
+page), depending on what your bot offers:
+
+* Opening it: earlier messages of the same chat, your welcome questions, and
+  your menu, catalog, job list or free times are fetched as they are needed.
+  Daily counts of how often a menu or item was opened, or something added to a
+  cart, are recorded without anything about who the visitor was.
+* Sending a message: the message, a reference for the chat, the full address of
+  the page, the visitor's time zone, that the chat is on a WordPress site, and
+  references to the visitor's earlier orders or bookings so they can ask about
+  them.
+* Answering your welcome questions: what they type or choose.
+* Attaching a photo or document: the file and its name.
+* "Talk to a person": their email or phone number, any name and message, their
+  last question and the page address.
+* Ordering or booking: their name, phone number, delivery address or table, any
+  note, what they chose and when; and their email address with a code sent to
+  it, if you ask them to confirm it. Changing or cancelling one is sent too.
+* Booking a meeting: their name, email address and, if you ask for them, phone
+  number, company, subject and answers to your questions, the time and their
+  time zone, and any email confirmation code. Also moving or cancelling it.
+* Applying for a job: their consent, resume, name, contact details, city,
+  experience and answers to your questions. Also a resume they send to ask
+  which job fits, and withdrawing an application.
+* Rating an answer: the rating and any reason or comment.
+* Confirming an action the assistant proposes: their yes or no.
+* "Continue on WhatsApp": a reference to the chat. WhatsApp, a service of
+  Meta, then opens, and what the visitor sends there goes through WhatsApp.
+* "Delete everything": the request to delete what is held about them.
+
+The full address of the page also goes with welcome answers, files, orders,
+bookings, meetings and job applications. While the chat is open, the browser also checks from time to time for replies
+from your team and for changes to their orders, bookings and meetings.
+
+If your own site code tells the chat who a signed-in customer is (with a token
+your server signed), that is sent too. Telybot uses other companies, such as AI
+and hosting providers, to run the service; its privacy policy describes this.
+
+**Kept in the visitor's browser** (never in a cookie, never read by this
+plugin): a reference for the current chat until the tab is closed; whether they
+finished the welcome questions, for 30 days; whether they have opened your bot
+before; chats waiting for a reply from a person, for 14 days; references to
+their own orders, bookings and meetings; what they typed at checkout, for 24
+hours; and a few display choices. It also keeps a random identifier that means
+nothing anywhere else and is sent with the chat, so your dashboard can show
+that separate chats came from the same browser. That identifier is not created
+when the browser sends Do Not Track or Global Privacy Control. Telybot's
+privacy policy says more about what is kept and for how long.
 
 Telybot's terms: https://telybot.com/terms
 Telybot's privacy policy: https://telybot.com/privacy
@@ -141,12 +176,12 @@ or filter it from a theme or mu-plugin:
 
 The value is the directory `widget.js` is served from — the plugin appends
 `/widget.js` to it. A path prefix is fine, and is in fact how the default works:
-`https://telybot.com` loads `https://telybot.com/widget.js`. The
-widget then reaches its API at that *origin's* `/api/business/v1`, whatever the
-path was, so a self-host must answer there — a bare host such as
-`https://chat.example.com` only works when `widget.js` sits at its root. An
-override that is not a valid http or https URL is ignored and the default is
-used.
+`https://telybot.com` loads `https://telybot.com/widget.js`. A path is kept
+for loading `widget.js`, but the widget always talks to the host's root, so a
+path works only if the whole Telybot service answers at that host; otherwise
+give the host alone. The URL must start with `https://`. `http://` is accepted
+only for a server on your own network (localhost, a `.local` name, or a
+private address). Anything else is ignored and the default is used.
 
 = I installed it but no chat appears on my site. =
 
@@ -197,9 +232,9 @@ reads its own tag to find your client id, so a merged copy loses it.
 
 = Does it slow my site down? =
 
-The tag is async, so it never blocks your page. On load the widget makes two
-small requests to Telybot — your bot's settings and the install ping described
-above — and nothing more until a visitor sends a message.
+The tag is async, so it never blocks your page. On load the widget fetches your
+bot's settings (and logo) and reports that it loaded, as described under
+"External services"; the rest happens only once a visitor uses the chat.
 
 = What happens when I delete the plugin? =
 

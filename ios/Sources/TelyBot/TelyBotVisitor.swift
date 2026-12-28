@@ -31,15 +31,15 @@ struct TelyBotVisitor: Equatable, Sendable {
         return (1...80).contains(name.unicodeScalars.count) ? name : ""
     }
 
-    /// `^\+?[0-9() .-]{8,32}$` with 8–15 digits (E.164 has at most 15), and not `+0`:
-    /// no country code starts with a zero.
+    /// `^\+?[0-9() .-]{8,32}$` with 8–15 digits (E.164 has at most 15). After a `+` the
+    /// first digit is not 0: no country code starts with a zero.
     private static func isPhone(_ phone: String) -> Bool {
         let scalars = Array(phone.unicodeScalars)
         let body = scalars.first == "+" ? scalars.dropFirst() : scalars[...]
         guard (8...32).contains(body.count),
               body.allSatisfy({ "0123456789() .-".unicodeScalars.contains($0) }) else { return false }
-        let digits = body.filter { ("0"..."9").contains($0) }.count
-        return (8...15).contains(digits) && !phone.hasPrefix("+0")
+        let digits = body.filter { ("0"..."9").contains($0) }
+        return (8...15).contains(digits.count) && !(scalars.first == "+" && digits.first == "0")
     }
 
     /// `^[^\s@]+@[^\s@]+\.[^\s@.]{2,}$`, at most 254 long, with no `..`. Checked over

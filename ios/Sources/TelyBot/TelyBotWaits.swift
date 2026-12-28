@@ -71,8 +71,10 @@ struct TelyBotWait: Codable, Equatable, Sendable {
     }
 
     /// A chat came on screen: whatever the page has drawn is in front of the customer now.
-    static func seen(_ waits: [TelyBotWait]) -> [TelyBotWait] {
-        waits.map { w in
+    /// Only a chat that has rendered draws anything.
+    static func seen(_ waits: [TelyBotWait], rendered: Bool = true) -> [TelyBotWait] {
+        guard rendered else { return waits }
+        return waits.map { w in
             var next = w
             next.at = max(w.at, w.page ?? w.at)
             return next
@@ -125,6 +127,44 @@ struct TelyBotWait: Codable, Equatable, Sendable {
                 || (e.domain == NSPOSIXErrorDomain && e.code == Int(ENOENT))
             return missing ? .missing : .unreadable
         }
+    }
+}
+
+/// Whose the waiting replies are, across `setUser`, `clearUser` and the read of the
+/// device's copy, in either order.
+struct TelyBotOwner {
+    /// The mark kept beside the waits; `nil` for a visitor's.
+    private(set) var mark: String?
+    /// The app has called `setUser` or `clearUser` in this process, and with whom last.
+    private var said = false
+    private var user: String?
+    /// Told to forget before the device's copy was read: it goes when it is.
+    private var dropStored = false
+    private var hasRead = false
+
+    /// `setUser` or `clearUser`. `true`: forget the waits and the unread mark.
+    mutating func userSaid(previous: String?, next: String?, signedOut: Bool) -> Bool {
+        let forget = TelyBotRules.forgetsWaits(stored: mark, previous: previous, next: next, signedOut: signedOut)
+        said = true
+        user = next
+        mark = next
+        if forget && !hasRead { dropStored = true }
+        return forget
+    }
+
+    /// The device's copy was read, kept under `stored`. `true`: it is not this
+    /// customer's. An app that has said nothing keeps it as it is.
+    mutating func read(stored: String?) -> Bool {
+        let drop = dropStored || (said && TelyBotRules.forgetsWaits(stored: stored, previous: nil, next: user, signedOut: false))
+        mark = said ? user : stored
+        dropStored = false
+        hasRead = true
+        return drop
+    }
+
+    /// The page listed its waits: they are whoever is signed in now.
+    mutating func listed() {
+        mark = user
     }
 }
 

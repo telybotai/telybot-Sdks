@@ -50,6 +50,13 @@ class TelyBotActivity : Activity() {
             return
         }
 
+        // dismiss() came before this screen did: leave at once.
+        val launch = intent?.getIntExtra(TelyBot.EXTRA_LAUNCH, 0) ?: 0
+        if (savedInstanceState == null && TelyBot.onCancelledChat(launch)) {
+            finish()
+            return
+        }
+
         // Before any view exists: a theme set after the decor is built is ignored.
         applyDayNightWindowTheme()
 
@@ -64,7 +71,7 @@ class TelyBotActivity : Activity() {
         setContentView(root)
 
         // Rebuilt (a configuration change, process death) rather than opened: no second onShow.
-        TelyBot.onChatCreated(this, restored = savedInstanceState != null)
+        val asked = TelyBot.onChatCreated(this, restored = savedInstanceState != null, launch = launch)
 
         // After setContentView: the system-bar calls need the decor view to exist.
         applyTheme()
@@ -73,7 +80,7 @@ class TelyBotActivity : Activity() {
 
         // The question once: a rebuilt screen would otherwise put a question the customer already
         // sent back into the box.
-        val question = if (savedInstanceState == null) intent?.getStringExtra(TelyBot.EXTRA_QUESTION) else null
+        val question = if (savedInstanceState == null) asked ?: intent?.getStringExtra(TelyBot.EXTRA_QUESTION) else null
         chat.loadChat(url, question)
     }
 
@@ -84,7 +91,7 @@ class TelyBotActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
-        // Suspends the page's timers and rendering while the customer is somewhere else.
+        // Pauses the page's animations while the customer is somewhere else (not its timers).
         if (::chat.isInitialized) chat.pauseWebView()
         // Closed from here, not from onDestroy, which can come seconds later: a show() in between
         // opens a new chat instead of being swallowed by this one.

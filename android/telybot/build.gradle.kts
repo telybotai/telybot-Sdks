@@ -104,6 +104,11 @@ dependencies {
     // Intentionally empty. CONTRACT rule 5: an SDK a small business drops into their app must not
     // add trackers, or a second copy of a support library, to it. Everything used here
     // (WebView, Activity, WindowInsets) is in the platform.
+    //
+    // Tests only, so none of it reaches the POM or a host app. org.json is the platform's on a
+    // device; android.jar has only stubs of it on a computer.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
 }
 
 publishing {

@@ -15,12 +15,14 @@ import android.net.http.SslError
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
@@ -144,6 +146,16 @@ open class TelyBotView @JvmOverloads constructor(
      */
     private var chatEverLoaded = false
 
+    /**
+     * The current load has rendered: there is a page to hand things to. False again from the
+     * start of every later load, which [chatEverLoaded] (the redirect rule's) is not.
+     */
+    private var pageReady = false
+
+    /** The customer can see the conversation itself: rendered, and no retry screen over it. */
+    private val rendered: Boolean
+        get() = pageReady && !errorShowing
+
     /** The page's sheet count (`telybot:sheets`), and whether it has ever reported one. */
     private var sheetsOpen = 0
     private var sheetsReported = false
@@ -153,11 +165,13 @@ open class TelyBotView @JvmOverloads constructor(
 
     /**
      * True once a page has rendered here, so the start question (and its #fragment) has been
-     * delivered. Every later load — Retry, [reload], a crashed renderer — loads the plain chat URL:
-     * the same URL plus a #fragment is a same-document jump that fetches nothing, and a question
-     * already sent must not come back into the box.
+     * delivered; until then a later load hands it over by script. It must not come back into the
+     * box once sent.
      */
     private var startDelivered = false
+
+    /** When the renderer last died, on [SystemClock.elapsedRealtime]; null if it never has. */
+    private var rendererDiedAt: Long? = null
 
     /**
      * On screen right now, for the reply check (TelyBotReplies): visible to the platform, [active]
@@ -229,19 +243,21 @@ open class TelyBotView @JvmOverloads constructor(
     // ------------------------------------------------------------------------------- public API
 
     /**
-     * Puts [question] in the chat's message box, unsent. On a chat that has not loaded yet it is
-     * kept and put there once it has.
+     * Puts [question] in the chat's message box, unsent. On a chat that has not loaded yet (the
+     * first load, or one after [reload]) it is kept and put there once it has.
      */
     fun prefill(question: String) {
-        if (destroyed || question.isBlank()) return
-        // Not into a page that is not there: the retry screen's dead page, or one still loading.
-        if (!chatEverLoaded || errorShowing) {
-            pendingPrefill = question
+        val text = TelyBotRules.question(question)
+        if (destroyed || text == null) return
+        // Not into a page that is not there: the retry screen's dead page, one still loading, or
+        // one a reload is replacing.
+        if (!rendered) {
+            pendingPrefill = text
             return
         }
         web.evaluateJavascript(
             "(function(){try{window.TelyBot&&window.TelyBot.prefill&&" +
-                "window.TelyBot.prefill(${JSONObject.quote(question)});}catch(e){}})()",
+                "window.TelyBot.prefill(${JSONObject.quote(text)});}catch(e){}})()",
             null
         )
     }
@@ -315,7 +331,9 @@ open class TelyBotView @JvmOverloads constructor(
 
     /** True when the WebView has history of its own to walk (a redirect at startup). */
     internal fun historyBack(): Boolean {
-        if (destroyed || !web.canGoBack()) return false
+        // Not behind the retry screen, nor while a later load is on its way: what is in the
+        // history then is an earlier load of this chat, and back must leave.
+        if (destroyed || errorShowing || (laterLoads > 0 && !pageReady) || !web.canGoBack()) return false
         web.goBack()
         return true
     }
@@ -349,8 +367,9 @@ open class TelyBotView @JvmOverloads constructor(
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        // Suspends the page's timers and rendering while the screen is not visible: a chat left
-        // in a background tab otherwise keeps polling and animating on the customer's battery.
+        // Pauses the page's animations while the screen is not visible. It does not pause its
+        // JavaScript: a chat in a background tab keeps polling, which is why the reply check
+        // tracks which chats are on screen.
         if (visibility == View.VISIBLE) resumeWebView() else pauseWebView()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             visibleToPlatform = visibility == View.VISIBLE && isShown
@@ -375,7 +394,7 @@ open class TelyBotView @JvmOverloads constructor(
         synchronized(TelyBotReplies.lock) {
             if (now == onScreen) return
             onScreen = now
-            if (now) TelyBotReplies.chatAppeared() else TelyBotReplies.chatWentAway()
+            if (now) TelyBotReplies.chatAppeared(rendered) else TelyBotReplies.chatWentAway()
         }
     }
 
@@ -408,6 +427,7 @@ open class TelyBotView @JvmOverloads constructor(
             chatPage = Uri.parse(url)
         }
         loadRequested = true
+        pageReady = false
         changingBack {
             errorShowing = false
             // A new page reports its own sheets; the old count belongs to a page that is gone.
@@ -419,18 +439,22 @@ open class TelyBotView @JvmOverloads constructor(
         progress.visibility = View.VISIBLE
         // loadUrl and not reload(): after a first load that never arrived there is nothing to
         // reload, and reload() on an error page replays the error instead of fetching the chat.
-        if (startDelivered) {
-            web.loadUrl(chatUrl)
-        } else {
-            // Not delivered yet (the first load failed): this time by script, once the page is up,
-            // over the plain URL — which, unlike the same URL with a #fragment, really loads.
-            if (loadAttempted) question?.trim()?.takeIf { it.isNotEmpty() }?.let { pendingPrefill = pendingPrefill ?: it }
-            web.loadUrl(if (loadAttempted) chatUrl else urlWithStart())
+        if (!loadAttempted) {
+            loadAttempted = true
+            web.loadUrl(urlWithStart())
+            return
         }
-        loadAttempted = true
+        // Not delivered yet (the first load failed): the question goes by script this time, once
+        // the page is up. Only who is signed in travels in a later load's URL.
+        if (!startDelivered) pendingPrefill = pendingPrefill ?: TelyBotRules.question(question)
+        laterLoads++
+        web.loadUrl(TelyBotRules.laterLoadUrl(chatUrl, TelyBot.userToken, laterLoads))
     }
 
     private var loadAttempted = false
+
+    /** Loads after the first, in this view; see [TelyBotRules.laterLoadUrl]. */
+    private var laterLoads = 0
 
     /**
      * The chat URL with its start in the #fragment — the question, and [TelyBot.setVisitor]'s
@@ -438,19 +462,13 @@ open class TelyBotView @JvmOverloads constructor(
      * sent to a server.
      */
     private fun urlWithStart(): String {
-        val q = question?.trim().orEmpty()
+        val q = TelyBotRules.question(question)
         val start = buildString {
-            if (q.isNotEmpty()) append("&q=").append(Uri.encode(cut(q, QUESTION_MAX)))
+            if (q != null) append("&q=").append(Uri.encode(q))
             TelyBot.visitor?.let { append(it.fragment()) }
             append(TelyBotUser.fragment(TelyBot.userToken))
         }
         return if (start.isEmpty()) chatUrl else chatUrl + "#" + start.substring(1)
-    }
-
-    /** The first [max] characters — whole characters, never half an emoji. */
-    private fun cut(text: String, max: Int): String {
-        if (text.codePointCount(0, text.length) <= max) return text
-        return text.substring(0, text.offsetByCodePoints(0, max))
     }
 
     /**
@@ -458,7 +476,7 @@ open class TelyBotView @JvmOverloads constructor(
      * or `{}` to forget them.
      */
     internal fun applyVisitor() {
-        if (destroyed || !chatEverLoaded || errorShowing) return
+        if (destroyed || !rendered) return
         // The number before the details: setVisitor writes them the other way round, so a change
         // racing this one is at worst sent twice, never missed.
         visitorSent = TelyBot.visitorVersion
@@ -485,7 +503,7 @@ open class TelyBotView @JvmOverloads constructor(
         progress.visibility = View.GONE
         // INVISIBLE rather than GONE: GONE re-lays-out the WebView at zero height, which resets
         // the page's viewport and scroll position for the retry that follows.
-        if (::web.isInitialized) web.visibility = View.INVISIBLE
+        if (::web.isInitialized && !destroyed) web.visibility = View.INVISIBLE
         errorText.text = message
         errorPanel.visibility = View.VISIBLE
     }
@@ -588,7 +606,7 @@ open class TelyBotView @JvmOverloads constructor(
         // own send button does.
         val tint = accent ?: ink
         setBackgroundColor(bg)
-        if (::web.isInitialized) web.setBackgroundColor(bg)
+        if (::web.isInitialized && !destroyed) web.setBackgroundColor(bg)
         errorPanel.setBackgroundColor(bg)
         errorText.setTextColor(ink)
         progress.indeterminateTintList = ColorStateList.valueOf(tint)
@@ -712,26 +730,13 @@ open class TelyBotView @JvmOverloads constructor(
 
     // ------------------------------------------------------------------------------- routing
 
-    /**
-     * True only for the chat page itself: the exact scheme + host + port it is served from, AND
-     * its own path. The origin alone is not enough: the "Powered by Telybot" link CONTRACT rule 2 is
-     * written about points at the marketing site on the SAME host the chat is served from, and an
-     * origin-only test would keep it in the WebView and replace the conversation.
-     */
+    /** [TelyBotRules.isChatPage], against the page this view loads. */
     private fun isChatPage(uri: Uri): Boolean {
         val page = chatPage ?: return false
-        if (!uri.scheme.equals(page.scheme, ignoreCase = true)) return false
-        if (!uri.host.equals(page.host, ignoreCase = true)) return false
-        if (effectivePort(uri) != effectivePort(page)) return false
-        // A query or a #fragment on the chat page is still the chat page.
-        val here = uri.path.orEmpty()
-        val chat = page.path.orEmpty()
-        return here == chat || here.startsWith("$chat/")
-    }
-
-    private fun effectivePort(uri: Uri): Int {
-        if (uri.port != -1) return uri.port
-        return if (uri.scheme.equals("http", ignoreCase = true)) 80 else 443
+        return TelyBotRules.isChatPage(
+            uri.scheme, uri.host, uri.port, uri.path,
+            page.scheme, page.host, page.port, page.path
+        )
     }
 
     /** CONTRACT rule 2: links open outside the chat, never in place of the conversation. */
@@ -742,12 +747,13 @@ open class TelyBotView @JvmOverloads constructor(
             if (findActivity() == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         } catch (noApp: ActivityNotFoundException) {
-            Log.w(TelyBot.TAG, "Nothing on this device can open a ${uri.scheme}: link", noApp)
+            // Without the exception: its message carries the whole link.
+            Log.w(TelyBot.TAG, "Nothing on this device can open a ${uri.scheme}: link")
             Toast.makeText(context, MSG_NO_APP_FOR_LINK, Toast.LENGTH_SHORT).show()
         } catch (refused: RuntimeException) {
             // A file: link raises FileUriExposedException, a guarded target SecurityException; out
             // of a WebViewClient callback either would take the host app down (rule 6).
-            Log.w(TelyBot.TAG, "Refused to open a ${uri.scheme}: link", refused)
+            Log.w(TelyBot.TAG, "Refused to open a ${uri.scheme}: link (${refused.javaClass.simpleName})")
             Toast.makeText(context, MSG_NO_APP_FOR_LINK, Toast.LENGTH_SHORT).show()
         }
     }
@@ -755,14 +761,16 @@ open class TelyBotView @JvmOverloads constructor(
     private fun route(uri: Uri, startupRedirect: Boolean): Boolean {
         // The WebView's own internal navigations; a blank browser tab helps nobody.
         when (uri.scheme?.lowercase()) {
-            null, "about", "data", "blob", "javascript" -> return false
+            null, "about" -> return false
         }
+        if (TelyBotRules.isSilentlyBlocked(uri.scheme)) return true
         if (isChatPage(uri)) return false
         if (startupRedirect) {
             // A host that redirects (apex to www, http to https) during the first load, main frame
             // only, so a link tapped later can never move the WebView off the chat. Only to the
-            // configured host or its www. form, compared with the configured one (CONTRACT.md
-            // rule 2): anywhere else is not the chat page, and the bridge would be open to it.
+            // chat page's own path on the configured host or its www. form, compared with the
+            // configured one (CONTRACT.md rule 2): anywhere else is not the chat page, and the
+            // bridge would be open to it.
             if (isSameSite(uri)) {
                 Log.i(TelyBot.TAG, "Chat host redirected to ${uri.host}; following it in place.")
                 chatPage = uri
@@ -780,14 +788,25 @@ open class TelyBotView @JvmOverloads constructor(
         return true
     }
 
-    /** The configured chat host or its www. form, either way round, over http(s). */
+    /**
+     * [TelyBotRules.isSameSite] and [TelyBotRules.isSameChatPage], against the configured chat
+     * URL and the page's own scheme.
+     */
     private fun isSameSite(uri: Uri): Boolean {
-        val scheme = uri.scheme?.lowercase()
-        if (scheme != "https" && scheme != "http") return false
-        val host = uri.host?.lowercase() ?: return false
-        val chatHost = Uri.parse(chatUrl).host?.lowercase() ?: return false
-        return host == chatHost || host == "www.$chatHost" || "www.$host" == chatHost
+        val chat = Uri.parse(chatUrl)
+        return TelyBotRules.isSameSite(uri.scheme, uri.host, chat.host, chatPage?.scheme) &&
+            TelyBotRules.isSameChatPage(uri.scheme, uri.port, uri.path, chat.scheme, chat.port, chat.path)
     }
+
+    /**
+     * A move to the chat page from a chat that is up, other than a jump within it. The
+     * conversation is already on screen, and a load that failed would replace it with an error
+     * page, so it stays where it is. "Up" is the widget having reported its sheets: the hosted
+     * page's own "Try again", for a chat that never started, is not caught by this.
+     */
+    private fun wouldReplaceTheChat(view: WebView, uri: Uri): Boolean =
+        sheetsReported && !errorShowing && isChatPage(uri) &&
+            !TelyBotRules.isFragmentJump(uri.toString(), view.url)
 
     private inner class ChatWebViewClient : WebViewClient() {
 
@@ -796,6 +815,8 @@ open class TelyBotView @JvmOverloads constructor(
             // A subframe cannot replace the conversation - it is inside it.
             if (!request.isForMainFrame) return false
             val startupRedirect = request.isRedirect && !chatEverLoaded
+            // A redirect is part of a load already under way (Retry, reload), not a new move.
+            if (!request.isRedirect && wouldReplaceTheChat(view, request.url)) return true
             return route(request.url, startupRedirect)
         }
 
@@ -804,7 +825,9 @@ open class TelyBotView @JvmOverloads constructor(
             // API 21-23 only; before the chat has rendered once, a move to another host is treated
             // as the redirect it almost always is.
             if (url == null) return false
-            return route(Uri.parse(url), !chatEverLoaded)
+            val uri = Uri.parse(url)
+            if (wouldReplaceTheChat(view, uri)) return true
+            return route(uri, !chatEverLoaded)
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
@@ -812,7 +835,13 @@ open class TelyBotView @JvmOverloads constructor(
             // Not after an error: the WebView's own error page finishes loading too.
             if (errorShowing) return
             chatEverLoaded = true
+            pageReady = true
             startDelivered = true
+            // On screen all along, and only now is there something to see.
+            if (onScreen) TelyBotReplies.chatRendered()
+            // Each later load has a URL of its own, so it is a history entry: back must close
+            // the chat, not walk back through earlier loads of it.
+            if (laterLoads > 0) view.clearHistory()
             // The widget script has run by now (the load event waits for it); TelyBot.prefill
             // keeps the question until the panel exists.
             pendingPrefill?.let { q ->
@@ -846,7 +875,7 @@ open class TelyBotView @JvmOverloads constructor(
         ) {
             // API 21-22 only; API 23+ reports through the overload above.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) return
-            val mainFrame = failingUrl == null || failingUrl == chatUrl || failingUrl == view.url
+            val mainFrame = failingUrl == null || failingUrl == view.url || isChatPage(Uri.parse(failingUrl))
             if (!mainFrame) return
             Log.w(TelyBot.TAG, "Chat load failed: $errorCode $description (${loggable(failingUrl)})")
             showError(MSG_OFFLINE)
@@ -871,7 +900,8 @@ open class TelyBotView @JvmOverloads constructor(
             // Never proceed(): a support chat carries order numbers, phones and addresses.
             handler.cancel()
             Log.e(TelyBot.TAG, "SSL error ${error.primaryError} on ${loggable(error.url)}")
-            showError(MSG_INSECURE)
+            // Reported for pictures and fonts too: one of those must not cover a chat that is up.
+            if (!chatEverLoaded || isChatPage(Uri.parse(error.url.orEmpty()))) showError(MSG_INSECURE)
         }
 
         @TargetApi(Build.VERSION_CODES.O)
@@ -881,8 +911,12 @@ open class TelyBotView @JvmOverloads constructor(
                 TelyBot.TAG,
                 "WebView render process gone (didCrash=${detail.didCrash()}); rebuilding the chat view."
             )
-            if (view === web) replaceDeadWebView()
-            showError(MSG_RESTARTED)
+            if (view !== web || destroyed || !replaceDeadWebView()) return true
+            // Reloaded once by itself; a second death within a minute waits for the customer.
+            val now = SystemClock.elapsedRealtime()
+            val again = TelyBotRules.mayReloadAfterCrash(rendererDiedAt, now)
+            rendererDiedAt = now
+            if (again) startLoading() else showError(MSG_RESTARTED)
             return true
         }
     }
@@ -909,21 +943,42 @@ open class TelyBotView @JvmOverloads constructor(
             finishFileChooser(null)
             pendingFileChooser = filePathCallback
             val chooser = try {
-                fileChooserParams.createIntent()
+                chooserFor(fileChooserParams)
             } catch (refused: RuntimeException) {
                 Log.w(TelyBot.TAG, "Could not build the file picker", refused)
                 null
             }
             val host = findActivity()
             if (host == null) Log.w(TelyBot.TAG, "TelyBotView is not in an Activity; it cannot open a file picker.")
+            // Only its own request: a picker left over from an earlier tap answers nothing.
             val opened = chooser != null && host != null &&
-                TelyBotPickerFragment.launch(host, chooser) { uris -> finishFileChooser(uris) }
+                TelyBotPickerFragment.launch(host, chooser) { uris ->
+                    if (pendingFileChooser === filePathCallback) finishFileChooser(uris)
+                }
             if (!opened) {
                 finishFileChooser(null)
-                Toast.makeText(context, MSG_NO_FILE_PICKER, Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, TelyBotRules.MSG_NO_FILE_PICKER, Toast.LENGTH_SHORT).show()
             }
             // True on every path: the callback has been (or will be) answered here.
             return true
+        }
+
+        /**
+         * Built here: FileChooserParams.createIntent() keeps only the first accept type on the
+         * WebViews in use, so a list of photos and documents offered one kind of photo.
+         */
+        private fun chooserFor(params: FileChooserParams): Intent {
+            val types = TelyBotRules.fileTypes(params.acceptTypes.orEmpty().toList()) {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(it)
+            }
+            val intent = Intent(Intent.ACTION_GET_CONTENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(types.singleOrNull() ?: "*/*")
+            if (types.size > 1) intent.putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+            if (params.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            return intent
         }
     }
 
@@ -934,19 +989,35 @@ open class TelyBotView @JvmOverloads constructor(
         pending.onReceiveValue(uris)
     }
 
-    private fun replaceDeadWebView() {
+    /**
+     * A new WebView in place of one whose renderer died. False when there is none to be had (the
+     * provider is missing or being updated): the view then says so, for good, as at first build.
+     */
+    private fun replaceDeadWebView(): Boolean {
         val dead = web
         // A file request and a back press belong to the WebView that made them, and this one is
-        // gone. The retry screen shown next is back's to close.
+        // gone.
         finishFileChooser(null)
         pendingBack?.let(mainHandler::removeCallbacks)
         pendingBack = null
         removeView(dead)
         dead.destroy()
         chatEverLoaded = false
-        web = buildWebView()
+        pageReady = false
+        web = try {
+            buildWebView()
+        } catch (missing: RuntimeException) {
+            Log.e(TelyBot.TAG, "Could not rebuild the chat's WebView", missing)
+            changingBack { destroyed = true }
+            updateOnScreen()
+            TelyBot.viewGone(this)
+            retryButton.visibility = View.GONE
+            showError(MSG_NO_WEBVIEW)
+            return false
+        }
         // Index 0: behind the spinner and the error panel.
         addView(web, 0)
+        return true
     }
 
     // ------------------------------------------------------------------------------- helpers
@@ -986,9 +1057,6 @@ open class TelyBotView @JvmOverloads constructor(
         /** How long back waits for the page's answer before closing the chat anyway. */
         private const val BACK_ANSWER_MS = 500L
 
-        /** The page takes up to 500 characters; anything longer is cut, not refused. */
-        private const val QUESTION_MAX = 500
-
         // CONTRACT rule 7's two backgrounds, and an ink that reads on each (the page's own text).
         private const val BG_DARK = 0xFF0B1220.toInt()
         private const val BG_LIGHT = 0xFFF7F8FC.toInt()
@@ -1002,7 +1070,6 @@ open class TelyBotView @JvmOverloads constructor(
         private const val MSG_RESTARTED = "Chat had to restart on this device. Please try again."
         private const val MSG_NO_WEBVIEW = "Chat can't open on this phone: Android System WebView is missing or being updated."
         private const val MSG_NO_APP_FOR_LINK = "No app on this phone can open that link."
-        private const val MSG_NO_FILE_PICKER = "No app on this phone can pick a file."
         private const val LABEL_RETRY = "Try again"
     }
 }

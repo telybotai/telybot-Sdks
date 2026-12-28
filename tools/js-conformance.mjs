@@ -37,7 +37,7 @@ function compile(entry, dir, extra = []) {
 // ── React Native ───────────────────────────────────────────────────────────
 try {
   // --noResolve so the peer dependencies it imports do not have to be present.
-  compile(['index.tsx', 'replies.ts', 'visitor.ts'].map((f) => join(ROOT, 'react-native', 'src', f)), outRn, ['--jsx', 'react', '--noResolve']);
+  compile(['index.tsx', 'replies.ts', 'visitor.ts', 'owner.ts'].map((f) => join(ROOT, 'react-native', 'src', f)), outRn, ['--jsx', 'react', '--noResolve']);
 } catch (e) {
   // tsc exits non-zero on the missing peers even with --noResolve; the JS is
   // still emitted, which is what we run.
@@ -254,6 +254,22 @@ try {
   const want = `${staging}/chat/${GOOD}`;
   const kept = !threw && urls.length === 3 && urls[0] === want && urls[1] === `${want}#q=Is%20it%20in%20stock%3F` && urls[2] === want;
   kept ? ok("ionic: open() keeps init()'s client id and server") : no(`ionic: open() after init() ${threw || urls.join(' ')}`);
+
+  // On the web the chat is a browser tab on another site, served so that the
+  // page that opened it keeps no hold on it: its handle reads `closed` once
+  // it has loaded and cannot close it. So the tab is reported as handed off,
+  // not as a chat this page is showing; a blocked popup is still a refusal.
+  let closes = 0;
+  const tab = { closed: false, close: () => { closes++; }, opener: {} };
+  globalThis.window = { open: () => tab };
+  const web = [];
+  web.push(await ion.TelyBot.open({ clientId: GOOD }) === true);
+  web.push(ion.TelyBot.isShowing === false && ion.TelyBot.isOpen === false);
+  web.push(tab.opener === null);
+  web.push(await ion.TelyBot.close() === false && closes === 0);
+  globalThis.window = { open: () => null };
+  web.push(await ion.TelyBot.open({ clientId: GOOD }) === false && ion.TelyBot.isShowing === false);
+  web.every(Boolean) ? ok('ionic: on the web the tab is handed off; a blocked popup is refused') : no(`ionic: web tab ${web.join(' ')}`);
   console.warn = warn;
   delete globalThis.window;
 } catch (e) { no(`ionic: ${e.message.split('\n')[0]}`); }

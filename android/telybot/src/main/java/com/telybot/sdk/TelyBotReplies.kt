@@ -1,6 +1,7 @@
 package com.telybot.sdk
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -35,8 +36,8 @@ import java.util.concurrent.TimeUnit
  *
  * The page draws a reply in a chat nobody can see, too. A Help tab in the background, a ViewPager2
  * neighbour, a GONE view: each keeps its page loaded and polling, and that page moves its place
- * and says so. So each wait keeps the page's place ([Wait.page]) apart from the customer's
- * ([Wait.at]), and only a chat on screen moves the customer's. The check asks after the customer's.
+ * and says so. So each wait keeps the page's place ([TelyBotWait.page]) apart from the customer's
+ * ([TelyBotWait.at]), and only a chat on screen moves the customer's. The check asks after the customer's.
  *
  * The list and the file are touched only on [worker]. [lock] covers the rest: the on-screen count,
  * each [TelyBotView.onScreen], the unread flag, and the order in which page messages and screen
@@ -45,42 +46,24 @@ import java.util.concurrent.TimeUnit
  */
 internal object TelyBotReplies {
 
-    private const val MAX_WAITS = 3
-    private const val WAIT_TTL_MS = 14L * 24 * 60 * 60 * 1000
     /** One look per minute at most. Three requests a foreground is nothing; three a second is. */
     private const val MIN_INTERVAL_MS = 60_000L
     /** What [TelyBot.checkForReplies] still waits between looks, for a host that calls it a lot. */
     private const val MIN_FORCED_INTERVAL_MS = 10_000L
+    /** To connect, and between bytes. */
     private const val TIMEOUT_MS = 10_000
+    /** One request from start to finish, redirects included. */
+    private const val TOTAL_TIMEOUT_MS = 20_000L
     /** A page of 100 rows is far below this; anything bigger is not the route we know. */
     private const val MAX_BODY_BYTES = 1 shl 20
     /** Apex to www and http to https take two; a third is spare, a fourth is a loop. */
     private const val MAX_REDIRECTS = 3
     private const val FILE_PREFIX = "telybot_waits_"
+    /** How long a normal cold start has to show its first screen. */
+    private const val LATE_INIT_MS = 1_000L
 
 
     private val REDIRECTS = setOf(301, 302, 303, 307, 308)
-    private val CONVERSATION_SHAPE = Regex("^[0-9a-f-]{36}\$", RegexOption.IGNORE_CASE)
-    /** The server's ISO time, as the page stores it. Compared as strings, as the page does. */
-    private val TIME_SHAPE = Regex("^[0-9T:.+\\-Z]{0,40}\$")
-
-    /**
-     * One chat waiting for a person.
-     *
-     * @property at the place the customer has seen: the page's place as a chat ON SCREEN last
-     *           reported it. The check asks for rows after it.
-     * @property page the page's place as any chat last reported it, hidden ones included. A chat
-     *           coming on screen shows the customer everything up to it.
-     * @property told the newest reply the app has been told about, so a foreground does not tell it
-     *           twice. Never below [at].
-     */
-    private class Wait(
-        val conversation: String,
-        var at: String,
-        var page: String,
-        val since: Long,
-        var told: String
-    )
 
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "TelyBot-replies").apply { isDaemon = true }
@@ -93,10 +76,14 @@ internal object TelyBotReplies {
     private var root: String? = null
     /** The chat the store belongs to (`{root}/chat/{clientId}`); null until the first [start]. */
     private var pageUrl: String? = null
-    private var waits = mutableListOf<Wait>()
+    private var waits = mutableListOf<TelyBotWait>()
     /** The chat [waits] came from. Before [start], that is a chat restored after process death. */
     private var waitsFrom: String? = null
     private var lastLook = 0L
+    private val owner = TelyBotOwner()
+    /** Moves when the waits are forgotten; a look begun for the customer before tells nobody. */
+    @Volatile
+    private var customer = 0
 
     // ── under [lock] ──
     internal val lock = Any()
@@ -168,6 +155,21 @@ internal object TelyBotReplies {
             if (callbacksRegistered) return@runOnMain
             callbacksRegistered = true
             (app as? Application)?.registerActivityLifecycleCallbacks(Foreground)
+            main.postDelayed({ lookIfLate() }, LATE_INIT_MS)
+        }
+    }
+
+    /**
+     * init() called with the app already on screen: the foreground that [Foreground] waits for
+     * has passed, so the look a cold start makes is made here. A normal init sees a screen start
+     * first and leaves it to that. Main thread.
+     */
+    private fun lookIfLate() {
+        if (Foreground.sawStart) return
+        val process = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(process)
+        if (process.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+            look(forced = false)
         }
     }
 
@@ -178,19 +180,7 @@ internal object TelyBotReplies {
      * it: a chat that came on screen in between has its own task queued behind this one.
      */
     fun onWaits(list: JSONArray?, from: TelyBotView) {
-        val parsed = mutableListOf<Wait>()
-        val now = System.currentTimeMillis()
-        if (list != null) {
-            for (i in 0 until minOf(list.length(), MAX_WAITS)) {
-                val w = list.optJSONObject(i) ?: continue
-                val c = w.optString("c")
-                val at = w.optString("at")
-                val since = w.optLong("t", 0L)
-                if (!CONVERSATION_SHAPE.matches(c) || !TIME_SHAPE.matches(at)) continue
-                if (since <= 0L || now - since >= WAIT_TTL_MS) continue
-                parsed.add(Wait(c, at, at, since, at))
-            }
-        }
+        val parsed = TelyBotWait.parse(list, System.currentTimeMillis())
         val source = from.pageUrl
         synchronized(lock) {
             val seen = from.onScreen
@@ -199,17 +189,26 @@ internal object TelyBotReplies {
     }
 
     /**
-     * A chat came on screen: whatever is waiting is about to be shown there, and whatever a hidden
-     * chat drew is in it too. Main thread.
+     * A chat came on screen. Unread reads false from this moment; whatever a hidden chat drew is
+     * in front of the customer only if this one has [rendered] (one that is still loading, or on
+     * the retry screen, shows nothing). Main thread.
      */
-    fun chatAppeared() {
+    fun chatAppeared(rendered: Boolean) {
         synchronized(lock) {
             chatsOnScreen++
             unread = false
             worker.execute {
-                for (w in waits) if (w.page > w.at) w.at = w.page
+                TelyBotWait.markSeen(waits, rendered)
                 settle()
             }
+        }
+    }
+
+    /** A chat already counted on screen has now rendered. Main thread. */
+    fun chatRendered() {
+        worker.execute {
+            TelyBotWait.markSeen(waits)
+            settle()
         }
     }
 
@@ -221,6 +220,28 @@ internal object TelyBotReplies {
         synchronized(lock) {
             if (chatsOnScreen > 0) chatsOnScreen--
             worker.execute { settle() }
+        }
+    }
+
+    /**
+     * setUser or clearUser, as marks ([TelyBotRules.ownerMark]). The same customer keeps what is
+     * waiting; another one, or a sign-out, takes it and the unread mark. Any thread. The page
+     * lists the next customer's own.
+     */
+    fun userSaid(previous: String?, next: String?, signedOut: Boolean) {
+        synchronized(lock) {
+            // Known already: hasUnreadReply answers at once, and a look in flight tells nobody.
+            if (TelyBotRules.forgetsWaits(owner.mark, previous, next, signedOut)) {
+                customer++
+                unread = false
+            }
+            worker.execute {
+                if (owner.userSaid(previous, next, signedOut)) {
+                    customer++
+                    waits = mutableListOf()
+                }
+                settle()
+            }
         }
     }
 
@@ -237,28 +258,18 @@ internal object TelyBotReplies {
      *
      * A hidden chat's new place says only that some row arrived. The page moves past every row it
      * draws — an order's status, the bot's own — not just a person's, so it is not a reply by
-     * itself and does not move [Wait.told]. It is a reason to look, though, at once: the look asks
+     * itself and does not move [TelyBotWait.told]. It is a reason to look, though, at once: the look asks
      * after the customer's place and counts a person's rows only, so a real reply is told (and
      * [TelyBot.Listener.onReply] called) and anything else changes nothing.
      */
-    private fun replaceWaits(incoming: MutableList<Wait>, seen: Boolean, source: String) {
+    private fun replaceWaits(incoming: MutableList<TelyBotWait>, seen: Boolean, source: String) {
         // A chat left over from another client id or server: not the list we keep.
         val expected = pageUrl
         if (expected != null && source != expected) return
-        val prior = waits.associateBy { it.conversation }
-        var hiddenPageMoved = false
-        for (w in incoming) {
-            val p = prior[w.conversation] ?: continue
-            if (seen) {
-                w.told = maxOf(p.told, w.at)
-            } else {
-                if (p.at < w.at) w.at = p.at
-                w.told = maxOf(p.told, w.at)
-                if (w.page > p.page) hiddenPageMoved = true
-            }
-        }
+        val hiddenPageMoved = TelyBotWait.merge(waits, incoming, seen)
         waits = incoming
         waitsFrom = source
+        owner.listed()
         settle()
         // Not held to the minute: the page's own poll (every 12 seconds) bounds how often a hidden
         // chat can move, and the customer should hear of the reply it drew now, not next foreground.
@@ -284,11 +295,15 @@ internal object TelyBotReplies {
             messagesUrl = url
             pageUrl = page
             val merged = early
-            for (d in load()) {
+            val (stored, storedOwner) = load()
+            if (owner.read(storedOwner)) stored.clear()
+            // A list a chat has already sent is the signed-in customer's.
+            if (early.isNotEmpty()) owner.listed()
+            for (d in stored) {
                 val m = merged.firstOrNull { it.conversation == d.conversation }
                 if (m != null) {
                     if (d.told > m.told) m.told = d.told
-                } else if (merged.size < MAX_WAITS) {
+                } else if (merged.size < TelyBotWait.MAX_WAITS) {
                     merged.add(d)
                 }
             }
@@ -306,7 +321,7 @@ internal object TelyBotReplies {
         // Computed and published in one step: a chat that appears meanwhile is not overwritten by
         // a count from before it.
         synchronized(lock) {
-            unread = chatsOnScreen == 0 && waits.any { it.told > it.at }
+            unread = chatsOnScreen == 0 && TelyBotWait.anyUnseen(waits)
         }
         save()
     }
@@ -315,13 +330,14 @@ internal object TelyBotReplies {
     private fun lookNow(minInterval: Long) {
         val url = messagesUrl ?: return
         val now = System.currentTimeMillis()
-        if (waits.removeAll { now - it.since >= WAIT_TTL_MS }) settle()
+        if (waits.removeAll { now - it.since >= TelyBotWait.WAIT_TTL_MS }) settle()
         if (waits.isEmpty() || chatsOnScreen > 0) return
         if (now - lastLook < minInterval) return
         lastLook = now
 
         // Offline is not "no reply": a failed look changes nothing, so a badge the customer has
         // not acted on stays until the page shows them the reply.
+        val asking = customer
         var fresh = false
         for (w in waits) {
             val rows = fetch(url, w) ?: continue
@@ -337,11 +353,12 @@ internal object TelyBotReplies {
                 fresh = true
             }
         }
+        if (customer != asking) return
         settle()
         if (fresh) {
             main.post {
                 // The customer opened the chat while we were asking: they are reading it already.
-                if (chatsOnScreen == 0 && unread) TelyBot.listener?.onReply()
+                if (customer == asking && chatsOnScreen == 0 && unread) TelyBot.listener?.onReply()
             }
         }
     }
@@ -353,7 +370,7 @@ internal object TelyBotReplies {
      * can move: the same host, its www or apex twin, or http to https. HttpURLConnection left to
      * itself follows one anywhere, and this request names a conversation.
      */
-    private fun fetch(base: String, w: Wait): JSONArray? {
+    private fun fetch(base: String, w: TelyBotWait): JSONArray? {
         val query = "?conversationId=" + Uri.encode(w.conversation) +
             if (w.at.isEmpty()) "" else "&after=" + Uri.encode(w.at)
         var url = try {
@@ -362,12 +379,17 @@ internal object TelyBotReplies {
             return null
         }
         val start = url
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TOTAL_TIMEOUT_MS)
+        fun left(): Int = minOf(TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()), TIMEOUT_MS.toLong()).toInt()
         for (hop in 0..MAX_REDIRECTS) {
             var connection: HttpURLConnection? = null
             try {
+                // A timeout of 0 would wait for ever.
+                val timeout = left()
+                if (timeout <= 0) return null
                 connection = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = TIMEOUT_MS
-                    readTimeout = TIMEOUT_MS
+                    connectTimeout = timeout
+                    readTimeout = timeout
                     useCaches = false
                     instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/json")
@@ -375,7 +397,7 @@ internal object TelyBotReplies {
                 val code = connection.responseCode
                 if (code in REDIRECTS) {
                     val next = connection.getHeaderField("Location")?.let { URL(url, it) }
-                    if (next == null || !mayFollow(url, next, start)) {
+                    if (next == null || !TelyBotWait.mayFollow(url, next, start)) {
                         Log.d(TelyBot.TAG, "Reply check: not following a redirect off the chat's server")
                         return null
                     }
@@ -390,7 +412,7 @@ internal object TelyBotReplies {
                         val n = input.read(buffer)
                         if (n < 0) break
                         out.write(buffer, 0, n)
-                        if (out.size() > MAX_BODY_BYTES) return null
+                        if (out.size() > MAX_BODY_BYTES || left() <= 0) return null
                     }
                     out.toByteArray()
                 }
@@ -407,40 +429,34 @@ internal object TelyBotReplies {
         return null
     }
 
-    /** The same host as [start], or its www / apex twin; never from https down to http. */
-    private fun mayFollow(from: URL, to: URL, start: URL): Boolean {
-        val scheme = to.protocol.lowercase()
-        val upOrLevel = scheme == "https" || (scheme == "http" && from.protocol.equals("http", ignoreCase = true))
-        if (!upOrLevel) return false
-        val host = to.host.lowercase()
-        val home = start.host.lowercase()
-        return host == home || host == "www.$home" || home == "www.$host"
-    }
-
-    /** The list in the file, for this server. Worker. */
-    private fun load(): MutableList<Wait> {
-        val list = mutableListOf<Wait>()
-        val file = store ?: return list
+    /** The list in the file, for this server, and whose it is. Worker. */
+    private fun load(): Pair<MutableList<TelyBotWait>, String?> {
+        val list = mutableListOf<TelyBotWait>()
+        var whose: String? = null
+        val file = store ?: return list to whose
         try {
             val json = JSONObject(String(file.readFully(), Charsets.UTF_8))
-            if (json.optString("root") != root) return list
-            val stored = json.optJSONArray("waits") ?: return list
-            for (i in 0 until minOf(stored.length(), MAX_WAITS)) {
+            if (json.optString("root") != root) return list to whose
+            val stored = json.optJSONArray("waits") ?: return list to whose
+            whose = json.optString("owner").ifEmpty { null }
+            for (i in 0 until minOf(stored.length(), TelyBotWait.MAX_WAITS)) {
                 val w = stored.optJSONObject(i) ?: continue
                 val c = w.optString("c")
                 val at = w.optString("at")
                 val told = w.optString("told")
-                if (!CONVERSATION_SHAPE.matches(c) || !TIME_SHAPE.matches(at) || !TIME_SHAPE.matches(told)) continue
+                if (!TelyBotWait.CONVERSATION_SHAPE.matches(c) || !TelyBotWait.TIME_SHAPE.matches(at) ||
+                    !TelyBotWait.TIME_SHAPE.matches(told)
+                ) continue
                 // A file from before the page's place was kept apart: the page was where we were.
-                val page = w.optString("page", at).takeIf { TIME_SHAPE.matches(it) } ?: at
-                list.add(Wait(c, at, page, w.optLong("t", 0L), if (told > at) told else at))
+                val page = w.optString("page", at).takeIf { TelyBotWait.TIME_SHAPE.matches(it) } ?: at
+                list.add(TelyBotWait(c, at, page, w.optLong("t", 0L), if (told > at) told else at))
             }
         } catch (e: java.io.FileNotFoundException) {
             // Nothing was ever waited on.
         } catch (e: Exception) {
             Log.w(TelyBot.TAG, "Discarding an unreadable reply list: ${e.javaClass.simpleName}")
         }
-        return list
+        return list to whose
     }
 
     private fun save() {
@@ -452,7 +468,8 @@ internal object TelyBotReplies {
                     .put("t", w.since).put("told", w.told)
             )
         }
-        val json = JSONObject().put("root", root).put("waits", list)
+        // A null owner (a visitor's) is left out.
+        val json = JSONObject().put("root", root).put("waits", list).put("owner", owner.mark)
         var out: java.io.FileOutputStream? = null
         try {
             if (waits.isEmpty()) {
@@ -491,10 +508,15 @@ internal object TelyBotReplies {
     private object Foreground : Application.ActivityLifecycleCallbacks {
         private var startedActivities = 0
 
+        /** A screen has started since these callbacks were registered. */
+        var sawStart = false
+            private set
+
         /** The app came to the foreground and has not resumed a screen since. */
         private var returning = false
 
         override fun onActivityStarted(activity: Activity) {
+            sawStart = true
             startedActivities++
             if (startedActivities == 1) returning = true
         }

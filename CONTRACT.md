@@ -80,11 +80,23 @@ address, fragment included, in its history.
 
 The page reads the fragment as widget.js loads — so a `prefill` a shell makes
 after the page has loaded always lands after it — and takes it off the address
-once the chat is up. A shell sends the fragment on the FIRST load only. A
-later load (Retry, a crashed renderer) uses the plain URL: the same URL plus
-a fragment is a same-document jump that loads nothing, and a question the
-customer already sent must not come back into the box. A start the first load
-never delivered goes in by `prefill` / `setVisitor` instead.
+once the chat is up. A shell sends the question and the visitor on the FIRST
+load only: a question the customer already sent must not come back into the
+box, and a start the first load never delivered goes in by `prefill` /
+`setVisitor` instead. A later load (Retry, a reload, a crashed renderer, a
+rebuilt WebView) carries neither — but it still says who is signed in. With a
+user token set it loads `{chat URL}?again=<n>#user=<jwt>`, `n` counting up
+from 1 with each later load: the same URL plus a fragment is a same-document
+jump that loads nothing, and the query makes it a load (the server and the
+page ignore `again`; a shell's own "is this the chat page" check ignores the
+query, as it always has). A shell that shows a later load in a new WebView
+(React Native remounts) may send its start URL again instead. With no token
+set a later load uses the plain URL. (2.1.1. A 2.1.0 shell sent the plain URL
+on every later load, which the page read as a sign-out and dropped the
+signed-in customer's chat on Retry; for those shells the page remembers, per
+WebView, the customer it was last told, and does not read a reload of that
+customer's chat as a sign-out — the `identify` a shell makes after every load
+settles it.)
 
 An embedded chat has no close control of its own (the host's screen is the
 way out) and pads for nothing but what the platform needs it to — the host
@@ -142,7 +154,10 @@ only these names.
    always compared with the host the app was configured with, never with
    one followed since. A redirect anywhere else is not the chat page — the
    native bridge would be open to it — so the load fails with the retry
-   screen (2.1.0).
+   screen (2.1.0). The same rule on every shell since 2.1.1: the redirect
+   must also keep the chat page's own path (or one below it) and its port
+   (from `http` on 80 up to `https` on 443 is the same port), and never goes
+   from `https` down to `http`.
 3. **The keyboard must not cover the input.** This is the single most common
    WebView chat defect. The shell makes the WebView END at the keyboard's top
    edge, so the page simply has less room: Android through `adjustResize` on
@@ -218,7 +233,7 @@ only these names.
 
    | Shell | Who opens the picker | Since |
    |---|---|---|
-   | Android (`com.telybot:telybot`) | this SDK — `WebChromeClient.onShowFileChooser` handing the page's own `accept` list to `FileChooserParams.createIntent()`: the gallery and the documents providers, no camera | 0.1.4 |
+   | Android (`com.telybot:telybot`) | this SDK — `WebChromeClient.onShowFileChooser` building an `ACTION_GET_CONTENT` intent from the page's own `accept` list (every type it names as `EXTRA_MIME_TYPES`, several files when the page allows; `createIntent()` passes on the first type only): the gallery and the documents providers, no camera | 0.1.4 (every type: 2.1.1) |
    | iOS (`TelyBot`) | WebKit, with no code here | always |
    | React Native (`@telybot/react-native`) | `react-native-webview`'s own chrome client | always |
    | Flutter (`telybot`) | this package on Android — `AndroidWebViewController.setOnShowFileSelector`, answered from the Flutter team's `image_picker` (the photo picker) for an images-only input and `file_selector` (the system file picker) for anything else; WebKit on iOS | 0.1.4 (photos), 0.2.0 (documents) |
@@ -303,6 +318,24 @@ only these names.
    list back. A failed request changes nothing. A shell never moves `at`
    itself, never asks while a chat is on screen, and never asks for a chat
    the page did not list.
+
+   The waits and the unread mark are one customer's. Who that is, a shell
+   reads from the `setUser` token's (React Native: the `userToken` prop's)
+   `sub` (a string or a number, decoded without verifying; anything else is
+   unknown, and then only the very same token is the same customer). All four
+   keep them over a fresh token for the same `sub`, and drop them when a
+   signed-in customer goes (`clearUser()`, `setUser(null)`, a `userToken`
+   that becomes `undefined`) and on another `sub`; `clearUser()` drops a
+   visitor's too. So that this holds after a restart, they store beside the
+   waits a mark — the first 16 hex characters of SHA-256 of `sub:` followed by
+   the `sub` (for an unknown customer, `token:` followed by the token), never
+   the `sub` or the token themselves — and compare it the next time they are
+   told who is signed in. Android and iOS keep the mark in the file with the
+   waits, Flutter with the list in `shared_preferences`, React Native with it
+   in the host's `storage`. An app that says nothing about a customer leaves
+   the list as it is. React Native has no `clearUser()`: a component says who
+   is signed in once it has had a `userToken`, and `useTelyBotReplies` takes
+   one too (`null`: nobody), for when no chat is mounted.
 
    Drawn is not seen. A chat the host keeps loaded but out of sight — a Help
    tab in the background, a pager's neighbour — still polls, draws the reply

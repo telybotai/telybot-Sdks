@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
 import java.lang.ref.WeakReference
@@ -20,9 +21,6 @@ import java.lang.ref.WeakReference
  * `TelyBot` opens `{baseUrl}/chat/{clientId}` in a full-screen WebView. It is a wrapper around a
  * hosted page, not a native chat client, so that a change an owner makes in their dashboard is
  * live in this app the moment they save it, with no release on your side.
- *
- * Kotlin callers: `in` is a Kotlin keyword, so it has to be escaped in the import -- the README
- * shows the exact line. Java callers import the package normally.
  *
  * ```
  * TelyBot.init(this, "tb_live_9f4c2a10")     // once, in Application.onCreate()
@@ -44,6 +42,8 @@ object TelyBot {
     internal val EXTRA_CHAT_URL = "com.telybot.sdk.EXTRA_CHAT_URL"
 
     internal val EXTRA_QUESTION = "com.telybot.sdk.EXTRA_QUESTION"
+
+    internal val EXTRA_LAUNCH = "com.telybot.sdk.EXTRA_LAUNCH"
 
     /**
      * Told when the full-screen chat appears and when the customer closes it, and when the business
@@ -82,24 +82,26 @@ object TelyBot {
     @Volatile
     private var chatUrl: String? = null
 
-    @Volatile
-    private var showing = false
+    /** Guarded by itself; see [TelyBotLaunches]. */
+    private val launches = TelyBotLaunches()
+
+    private fun now(): Long = SystemClock.elapsedRealtime()
 
     /**
      * Weak on purpose. This is a process-lifetime singleton holding a reference to an Activity; a
      * strong one would keep the whole destroyed screen - its WebView and every bitmap in it - alive
      * for as long as the host app runs.
      *
-     * Volatile like the two fields above it: [dismiss] is documented as safe from any thread, and
+     * Volatile like the field above it: [dismiss] is documented as safe from any thread, and
      * without it a background caller can keep reading a stale null and silently close nothing.
      */
     @Volatile
     private var currentChat: WeakReference<TelyBotActivity>? = null
 
-    /** True from the chat screen appearing until the customer closes it. */
+    /** True from [show] until the customer closes the chat or [dismiss] is called. */
     @JvmStatic
     val isShowing: Boolean
-        get() = showing
+        get() = synchronized(launches) { launches.isShowing(now()) }
 
     /**
      * True when the business has replied to this customer while no chat was on screen, until the
@@ -165,22 +167,38 @@ object TelyBot {
      * #fragment (no server log) and is kept in memory only. Sign it with HS256, `sub` = the
      * customer's id in your system, `exp` within thirty days; pass a fresh one when it is about
      * to expire. Null or anything that is not a JWT forgets it — call [clearUser] on sign-out.
+     *
+     * A fresh token for the same customer (the same `sub`) keeps the replies waiting
+     * ([hasUnreadReply]); another customer's, or none, forgets them.
      */
     @JvmStatic
     fun setUser(token: String?) {
-        val next = TelyBotUser.of(token)
+        replaceUser(TelyBotUser.of(token), signedOut = false)
+    }
+
+    /**
+     * Forgets [setUser]'s token — call it when the customer signs out. The replies waiting go
+     * too, those of an earlier launch included.
+     */
+    @JvmStatic
+    fun clearUser() {
+        replaceUser(null, signedOut = true)
+    }
+
+    private fun replaceUser(next: String?, signedOut: Boolean) {
         synchronized(visitorLock) {
-            if (next == userToken) return
+            val previous = userToken
+            // The same token again is no news; no token at all may still find an earlier
+            // launch's replies on the device.
+            if (next == previous && next != null) return
+            TelyBotReplies.userSaid(
+                TelyBotRules.ownerMark(previous), TelyBotRules.ownerMark(next), signedOut
+            )
+            if (next == previous) return
             userToken = next
             visitorVersion++
         }
         runOnMain { liveViews.keys.toList().forEach { it.applyVisitor() } }
-    }
-
-    /** Forgets [setUser]'s token — call it when the customer signs out. */
-    @JvmStatic
-    fun clearUser() {
-        setUser(null)
     }
 
     /** The token from [setUser], or null; see [TelyBotUser]. */
@@ -287,14 +305,19 @@ object TelyBot {
 
         // A double tap on a support button, or a tap during the open animation, would otherwise
         // stack two chat Activities: dismiss() closes one and the customer stares at the other.
-        // A question for a chat already open goes into its message box instead. A chat that is
-        // closing is not open: `showing` is false from the moment it starts to finish.
-        if (showing) {
-            if (!question.isNullOrBlank()) {
-                val chat = currentChat?.get()
-                if (chat != null) runOnMain { chat.prefill(question) }
+        // A question for a chat already open (or on its way) goes into its message box instead.
+        // A chat that is closing is not open: it is not showing from the moment it starts to
+        // finish.
+        val text = TelyBotRules.question(question)
+        val launch = synchronized(launches) {
+            if (launches.isShowing(now())) {
+                if (text != null && !launches.hold(text, now())) {
+                    val chat = currentChat?.get()
+                    if (chat != null) runOnMain { chat.prefill(text) }
+                }
+                return
             }
-            return
+            launches.begin(now())
         }
 
         // The URL travels in the Intent as well as living in this object. After process death
@@ -302,16 +325,29 @@ object TelyBot {
         // empty at that moment while the Intent survives.
         val intent = Intent(activity, TelyBotActivity::class.java)
             .putExtra(EXTRA_CHAT_URL, url)
-        if (!question.isNullOrBlank()) intent.putExtra(EXTRA_QUESTION, question)
+            .putExtra(EXTRA_LAUNCH, launch)
+        if (text != null) intent.putExtra(EXTRA_QUESTION, text)
 
-        activity.startActivity(intent)
+        var started = false
+        try {
+            activity.startActivity(intent)
+            started = true
+        } finally {
+            if (!started) synchronized(launches) { launches.failed(launch) }
+        }
     }
 
     /** Closes the chat if it is open. Safe to call when it is not, and from any thread. */
     @JvmStatic
     fun dismiss() {
-        val chat = currentChat?.get() ?: return
-        if (chat.isFinishing || chat.isDestroyed) return
+        val chat = synchronized(launches) {
+            // Not on screen yet: it closes itself as it arrives (onCancelledChat).
+            if (launches.cancel(now())) return
+            val current = currentChat?.get() ?: return
+            if (current.isFinishing || current.isDestroyed) return
+            launches.close()
+            current
+        }
 
         runOnMain { if (!chat.isFinishing && !chat.isDestroyed) chat.finish() }
     }
@@ -330,7 +366,8 @@ object TelyBot {
     internal fun isLocalHost(host: String): Boolean {
         val h = host.lowercase().removePrefix("[").removeSuffix("]")
         if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true
-        val v4 = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\$").find(h)
+        // No leading zeros: a WebView reads 010.1.1.1 as octal, the public 8.1.1.1.
+        val v4 = Regex("^(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\$").find(h)
         if (v4 != null) {
             val a = v4.groupValues[1].toInt()
             val b = v4.groupValues[2].toInt()
@@ -353,13 +390,34 @@ object TelyBot {
         scheme?.lowercase() in setOf("http", "https", "mailto", "tel", "sms", "whatsapp", "upi", "geo", "maps")
 
     /**
+     * True for a chat that [dismiss] closed before it arrived: the Activity finishes without
+     * building anything. Its onShow and onDismiss are told here, once each, so that a host which
+     * pairs them is not left with one.
+     */
+    internal fun onCancelledChat(launch: Int): Boolean {
+        if (!synchronized(launches) { launches.wasCancelled(launch) }) return false
+        notify { it.onShow() }
+        notify { it.onDismiss() }
+        return true
+    }
+
+    /**
      * @param restored the screen is being rebuilt (a configuration change, or after process death)
      *        rather than opened: the customer saw no new chat appear, so there is no second onShow.
+     * @return a question [show] was given while this chat was on its way, or null.
      */
-    internal fun onChatCreated(chat: TelyBotActivity, restored: Boolean) {
+    internal fun onChatCreated(chat: TelyBotActivity, restored: Boolean, launch: Int): String? {
         currentChat = WeakReference(chat)
-        showing = true
+        var asked: String? = null
+        // A dismiss() from another thread while this screen was being built.
+        val dismissed = synchronized(launches) {
+            (!restored && launches.wasCancelled(launch)).also {
+                if (!it) asked = launches.arrived(if (restored) 0 else launch)
+            }
+        }
         if (!restored) notify { it.onShow() }
+        if (dismissed) chat.finish()
+        return asked
     }
 
     /**
@@ -370,7 +428,7 @@ object TelyBot {
     internal fun onChatLeaving(chat: TelyBotActivity) {
         if (currentChat?.get() !== chat) return
         currentChat = null
-        showing = false
+        synchronized(launches) { launches.close() }
         notify { it.onDismiss() }
     }
 
@@ -379,7 +437,7 @@ object TelyBot {
         // when Android recreates the screen, and a finishing chat already left in onChatLeaving.
         if (currentChat?.get() !== chat) return
         currentChat = null
-        showing = false
+        synchronized(launches) { launches.close() }
         // Only a chat the customer actually left. Android destroying a backgrounded screen to
         // reclaim memory, or rebuilding it, is not a dismissal; it comes back.
         if (chat.isFinishing) notify { it.onDismiss() }

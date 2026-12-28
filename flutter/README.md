@@ -37,11 +37,12 @@ dependencies:
       path: flutter
 ```
 
-Then `flutter pub get`. That resolves five packages — `webview_flutter` to
+Then `flutter pub get`. That resolves six packages — `webview_flutter` to
 render the chat, `url_launcher` to hand a tapped link to the system browser,
 `webview_flutter_android` for the one Android hook the shared WebView API does
-not expose (the page's file chooser, see [Attachments](#attachments)), and
-`image_picker` and `file_selector` to answer it — plus the Android and iOS implementation packages
+not expose (the page's file chooser, see [Attachments](#attachments)),
+`image_picker` and `file_selector` to answer it, and `shared_preferences` for
+the reply check — plus the Android and iOS implementation packages
 they endorse. Every one of them is published by flutter.dev from the Flutter
 team's own `flutter/packages` repository; there is no third-party code in this
 SDK's dependency tree. Nothing else: no HTTP client, no analytics, no crash
@@ -123,9 +124,19 @@ TelyBot.setVisitor(name: user.name, phone: user.phone, email: user.email); // an
 // Proven, not just offered: a JWT your server signed with the bot's identity secret
 // (Your bot → Actions → Security → Verified visitors), sub = the customer's id, exp within thirty days.
 TelyBot.setUser(tokenFromYourServer);
-TelyBot.clearUser(); // on sign-out
-TelyBot.clearVisitor();                                                     // on sign-out
+TelyBot.clearUser();    // on sign-out
+TelyBot.clearVisitor(); // on sign-out
 ```
+
+**Call `setUser` after each app launch, before the chat is opened** (before
+`TelyBot.show`, or before a `TelyBotChat` is built). The token is kept in memory
+only, and a chat that opens without one after a signed-in chat reads as a
+sign-out: the signed-in customer's conversation is dropped from the device. If
+your token comes from your server, wait for it before you offer the chat.
+
+A refreshed token for the same customer (the same `sub`) keeps a reply that is
+waiting for them; `clearUser()`, `setUser(null)` after them, or another
+customer's token clears it, on the next launch too.
 
 The chat then does not ask what your app already knows. The details are
 **offered, never sent**: they appear in "talk to a person", an order, a
@@ -161,9 +172,8 @@ until the tab is selected. The list of chats to ask about is the page's own —
 chat ids and times, kept with `shared_preferences`; nothing else is stored or
 sent. There is no push: a reply is noticed when the app is opened.
 
-There is no `sendMessage` and no `identify`. Those would need server support
-that does not exist yet, and a method that half-works is worse than one that
-is missing.
+There is no `sendMessage`. It would need server support that does not exist,
+and a method that half-works is worse than one that is missing.
 
 ## baseUrl
 
@@ -178,10 +188,9 @@ Give an origin, optionally with a path prefix
 (`https://acme.example/support`). A query string or `#fragment` is rejected,
 because appending the chat path would silently drop it.
 
-Point it at the **final** origin. The SDK treats anything outside that exact
-scheme + host + port as a link out of the chat, so a `baseUrl` that redirects
-across origins (apex → `www.`, for instance) will be blocked rather than
-followed.
+Point it at the **final** origin. While the chat first loads, a redirect to the
+same chat page on that host or its `www.` twin (and from http to https) is
+followed; a redirect anywhere else shows the retry screen (2.1.1).
 
 An `http://` base URL is accepted only for a server on your own network —
 localhost, a `.local` name, or a loopback, private or link-local address
@@ -257,7 +266,8 @@ On **Android** that took code, and it is why this package names
 `webview_flutter_android`, `image_picker` and `file_selector` in its pubspec:
 the shared `WebViewController` has no hook for a page's file chooser, and
 without one the tap did nothing at all in every version before 0.1.4. An input
-that takes only images opens the system photo picker; one that takes documents
+that takes only images opens `image_picker`'s image picker (by default the
+system's content picker, not Android's newer photo picker); one that takes documents
 too — the chat's own attach button does, PDF, DOCX, TXT, CSV and MD — opens
 the system's file picker, where the customer can reach photos and documents
 alike (from 0.2.0; 0.1.4 offered photos only). No permission is requested, on
@@ -326,9 +336,14 @@ Stated plainly, because finding these out later is worse:
   files up to 10 MB; a much larger one is slow to refuse and, on a phone short
   of memory, can fail.
 - **No camera in the Android picker.** Photos and documents come from the
-  photo picker and the file picker. See [Attachments](#attachments) — and note
+  image picker and the file picker. See [Attachments](#attachments) — and note
   the one `Info.plist` key an iOS host must add, without which iOS kills the
   app when a customer taps "Take Photo or Video" in WebKit's own sheet.
+- **On Android, a killed WebView renderer takes your app with it.** Android may
+  kill a WebView's renderer when memory runs short, and `webview_flutter_android`
+  (up to 4.14.1, the newest at this release) gives a package no way to handle
+  that, so there is no retry screen for it. On iOS the same event shows the
+  retry screen.
 - **One chat at a time**, presented on the root navigator.
 - **Back on Android closes the sheet on top first** — an item, the cart, a
   booking — and the chat only when none is open. A page too old to answer, or

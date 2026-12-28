@@ -30,11 +30,12 @@ dependencies:
   #                            (setOnShowFileSelector). Already resolved as a
   #                            transitive of webview_flutter; naming it here
   #                            only makes the import legal. The floor is the
-  #                            release that added the hook; the ceiling
-  #                            follows webview_flutter's own major.
+  #                            release that reports HTTP errors (onHttpError,
+  #                            webview_flutter 4.8); the ceiling follows
+  #                            webview_flutter's own major.
   #   image_picker             rule 9 — something has to produce the file the
   #                            page asked for. The Flutter team's picker picks
-  #                            photos through the system photo picker, with no
+  #                            photos through the system's own picker, with no
   #                            permission of its own on either platform.
   #   file_selector            rule 9 — and the documents the chat takes (PDF,
   #                            DOCX, TXT, CSV, MD) through the system's file
@@ -46,8 +47,8 @@ dependencies:
   #                            survives an app restart.
   # Nothing here reaches for an analytics package or anything that reads a
   # device identifier. The reply check uses dart:io's own HttpClient.
-  webview_flutter: ^4.4.0
-  webview_flutter_android: '>=3.2.0 <5.0.0'
+  webview_flutter: ^4.8.0
+  webview_flutter_android: '>=3.16.0 <5.0.0'
   url_launcher: ^6.2.0
   image_picker: ^1.0.0
   file_selector: ^1.0.0
@@ -56,3 +57,5 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  # Tests only: a stand-in WebView that records what the chat page loads.
+  webview_flutter_platform_interface: ^2.10.0

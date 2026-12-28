@@ -147,6 +147,48 @@ bool staysInChat(Uri candidate, Uri chatUrl) {
   return here == chat || here.startsWith('$chat/');
 }
 
+/// Whether a redirect of the first load, before the chat has rendered, may be
+/// followed in place (CONTRACT.md rule 2): the chat page's own path, on the
+/// configured host or its `www.` twin — always compared with the [configured]
+/// one, never one [followed] since — never from https down to http, and on the
+/// same port (a move from one scheme's standard port to the other's is the
+/// same port).
+bool followsFirstLoadRedirect(Uri target, {required Uri configured, Uri? followed}) {
+  final String scheme = target.scheme.toLowerCase();
+  if (scheme != 'https' && scheme != 'http') {
+    return false;
+  }
+  if (scheme == 'http' && (configured.scheme == 'https' || followed?.scheme == 'https')) {
+    return false;
+  }
+  final String host = target.host.toLowerCase();
+  final String chat = configured.host.toLowerCase();
+  if (host != chat && host != 'www.$chat' && 'www.$host' != chat) {
+    return false;
+  }
+  if (_explicitPort(target) != _explicitPort(configured)) {
+    return false;
+  }
+  return target.path == configured.path || target.path.startsWith('${configured.path}/');
+}
+
+/// The port when it is not the scheme's own; null for "the standard one".
+int? _explicitPort(Uri url) {
+  final int standard = url.scheme.toLowerCase() == 'http' ? 80 : 443;
+  return url.hasPort && url.port != standard ? url.port : null;
+}
+
+/// Whether an HTTP error means the chat page itself did not load. [request] is
+/// what failed, where the platform says (Android, which reports sub-resources
+/// too); where it does not (iOS), only a load that has not shown the chat
+/// ([loadRendered] false) is failed by it.
+bool httpErrorIsTheChats(Uri? request, {required Uri chatUrl, required bool loadRendered, Uri? followed}) {
+  if (request == null) {
+    return !loadRendered;
+  }
+  return staysInChat(request, chatUrl) || (followed != null && staysInChat(request, followed));
+}
+
 /// Schemes the WebView uses to talk to itself rather than to open anything a
 /// person could read.
 ///
@@ -169,7 +211,9 @@ bool isLocalHost(String host) {
   if (h == 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) {
     return true;
   }
-  final RegExpMatch? v4 = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$').firstMatch(h);
+  // No leading zeros: a WebView reads `010.1.1.1` as octal, the public 8.1.1.1.
+  final RegExpMatch? v4 =
+      RegExp(r'^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$').firstMatch(h);
   if (v4 != null) {
     final int a = int.parse(v4.group(1)!);
     final int b = int.parse(v4.group(2)!);

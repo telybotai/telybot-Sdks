@@ -51,7 +51,7 @@ export default function SupportScreen() {
 
 ## API
 
-That is the whole surface. There is no message API and no user-identity call. The one unread signal, `useTelyBotReplies`, is a reply from a person at the business that the chat has not shown yet — which the server can answer honestly. See [Limitations](#limitations).
+That is the whole surface. There is no message API. The one unread signal, `useTelyBotReplies`, is a reply from a person at the business that the chat has not shown yet — which the server can answer honestly. See [Limitations](#limitations).
 
 ### `<TelyBot />`
 
@@ -63,10 +63,11 @@ That is the whole surface. There is no message API and no user-identity call. Th
 | `onClose` | `() => void` | Required. Fired by the ✕, and by Android's back when the chat has no sheet open (see below). |
 | `question` | `string?` | Put in the chat's message box, unsent, when it opens; a new value while it is open replaces the text. It travels in the URL's #fragment, never in a server log. Up to 500 characters, as one line: the chat joins lines and collapses runs of spaces. |
 | `visitor` | `{name?, phone?, email?}?` | Your signed-in customer, offered in the chat's forms — see [Your signed-in customer](#your-signed-in-customer). |
+| `userToken` | `string?` | Your signed-in customer, proven: a JWT your server signed with the bot's identity secret. Set it before the chat first shows after each app launch — see [Your signed-in customer](#your-signed-in-customer). |
 
 ### `useTelyBot(clientId, baseUrl?)`
 
-Returns `{ isShowing, show(question?), dismiss(), botProps }`. Spread `botProps` onto `<TelyBot />`. `bot.show('Is this in stock?')` opens the chat with that question in its message box; called again with the same text, it puts it back even if the customer edited it.
+Returns `{ isShowing, show(question?), dismiss(), botProps }`. Spread `botProps` onto `<TelyBot />`. `onPress={bot.show}` works as written: only a string is taken as a question. `bot.show('Is this in stock?')` opens the chat with that question in its message box; called again with the same text, it puts it back even if the customer edited it.
 
 ### `<TelyBotChat />` — the chat inside one of your own screens
 
@@ -78,7 +79,7 @@ For a Help tab or a support screen, instead of the full-screen modal:
 
 | Prop | Type | |
 |---|---|---|
-| `clientId`, `baseUrl`, `question`, `visitor` | | As on `<TelyBot />`. |
+| `clientId`, `baseUrl`, `question`, `visitor`, `userToken` | | As on `<TelyBot />`. |
 | `focused` | `boolean?` | Is this screen the one in front? Default `true`. In a tab or under other screens that stay mounted, pass React Navigation's `useIsFocused()` (or your tab's selected state). |
 | `style` | `ViewStyle?` | Size and place it like any view. |
 | `onCanGoBackChange` | `(open: boolean) => void` | Called when the chat opens a sheet over the conversation (an item, the cart, a booking) and when the last one closes. |
@@ -104,7 +105,8 @@ A customer who asks for a person leaves their details and closes the chat; you a
 | Option | Type | |
 |---|---|---|
 | `baseUrl` | `string?` | The same as on `<TelyBot />`. |
-| `storage` | `{getItem, setItem, removeItem?}?` | Where to remember the chats to ask about: AsyncStorage, or a wrapper round MMKV. This package adds no dependency, so without one they are watched only while the app runs. Chat ids and times only — what the WebView keeps already. |
+| `storage` | `{getItem, setItem, removeItem?}?` | Where to remember the chats to ask about: AsyncStorage, or a wrapper round MMKV. Pass a stable object (the first one given for a bot is the one used). This package adds no dependency, so without one they are watched only while the app runs. Chat ids and times only — what the WebView keeps already. |
+| `userToken` | `string \| null?` | The same token you give the chat. A mounted chat tells the SDK who is signed in; pass it here too if your dot shows where no chat is mounted, or the hook cannot know that the customer has changed. `null` says no one is signed in. |
 | `onReply` | `() => void` | Once per new reply, while no chat is on screen. |
 
 There is no push: a reply is noticed when the app is opened.
@@ -113,12 +115,17 @@ There is no push: a reply is noticed when the app is opened.
 
 ```tsx
 <TelyBot {...bot.botProps} visitor={user ? {name: user.name, phone: user.phone, email: user.email} : undefined} />
+```
 
-<!-- proven, not just offered: a JWT your server signed with the bot's identity secret (Your bot → Actions → Security → Verified visitors) -->
+Proven, not just offered: a JWT your server signed with the bot's identity secret (Your bot → Actions → Security → Verified visitors), `sub` = the customer's id, `exp` within thirty days.
+
 ```tsx
 <TelyBot clientId="tb_live_…" visible={open} onClose={() => setOpen(false)} userToken={tokenFromYourServer} />
 ```
-```
+
+**Set `userToken` before the chat first shows after each app launch.** The token is not stored, and a chat that opens without one after a signed-in chat reads as a sign-out: the signed-in customer's conversation is dropped from the device. If the token comes from your server, wait for it before you show the chat (or render `<TelyBotChat />`). Pass `undefined` on sign-out.
+
+A reply waiting for a customer is theirs alone. A refreshed token for the same customer (the same `sub`) keeps it; signing out (`undefined` where a token was) or another customer's token clears it, on the next launch too with a `storage`. If a chat may not be mounted when that happens, give [`useTelyBotReplies`](#usetelybotrepliesclientid-options) the `userToken` too.
 
 The chat then does not ask what your app already knows. The details are **offered, never sent**: they appear in "talk to a person", an order, a booking, and a welcome question for a name, a phone number or an email, and the customer submits them. Until then nothing leaves the phone — they travel in the URL's #fragment, and a change reaches a chat already open. They are your app's word, not a verified identity. A value that does not look like what it claims is dropped whole, never cut: a name of 1–80 characters on one line, a phone number with 8–15 digits (and only spaces and `+ - ( ) .` besides), an email address up to 254 characters. Pass `undefined` when the customer signs out.
 
@@ -151,7 +158,7 @@ That is on purpose, and it is the one place this SDK raises. A wrong id can only
 
 `baseUrl` must be an absolute `https` origin; `http://` is accepted only for a server on your own network (localhost, a `.local` name, or a loopback, private or link-local address) and **throws** for any other host (2.1.0). A **path prefix is kept**, so a self-host mounted under one works — `https://acme.example/support` loads `https://acme.example/support/chat/{clientId}`. A query string or a `#fragment` **throws**, because the SDK appends `/chat/{clientId}` and `https://host?x=1` would otherwise build the unusable `https://host?x=1/chat/tb_live_…`.
 
-Point it at a host that redirects somewhere else and the redirect is treated as a link off the chat page (see below), which means it opens in the browser instead of loading.
+While the chat first loads, a redirect to the same chat page on that host or its `www.` twin (and from http to https) is followed; a redirect anywhere else shows the retry screen (2.1.1).
 
 ## The keyboard, and safe areas
 
@@ -229,7 +236,7 @@ Stated plainly, because finding these out after shipping is worse.
 
 - **No offline.** It is a hosted page. No network, no chat — you get the retry screen.
 - **No push notifications.** A reply that arrives while your app is closed is noticed when the app is next opened (`useTelyBotReplies`), not before.
-- **No message or identity API.** You cannot send a message programmatically or read the transcript, and `visitor` offers details to the customer — it does not tell the server who they are. Those are absent rather than half-built.
+- **No message API.** You cannot send a message programmatically or read the transcript. `visitor` only offers details to the customer; `userToken` is what tells the server who they are.
 - **Closing unmounts the WebView.** React Native's `Modal` tears its children down when it hides, so reopening reloads the page. The visitor's conversation resumes from DOM storage; the reload itself is a real cost on a slow connection.
 - **No theme prop.** The owner picks the theme once in the dashboard (Match the visitor / Always light / Always dark); the hosted page resolves it and tells this container, which follows. See [Theme](#theme). An app cannot override that choice.
 - **Core `SafeAreaView`, which React Native has deprecated, on iOS.** In an iOS development build React Native shows a one-time "SafeAreaView has been deprecated" warning attributed to this package, as a toast over the bottom of the screen — dismiss it; release builds show nothing. (Android does not read it: there it pads nothing.) It is the only dependency-free source of the iOS notch and home-indicator insets, and this package adds no dependency to replace it; it will move to `react-native-safe-area-context` (as an optional peer) before React Native removes the core view. Until then the `react-native` peer has no upper bound, so the removal release would break the modal layout — pin your `react-native` upgrade to a version of this package that says it is supported.

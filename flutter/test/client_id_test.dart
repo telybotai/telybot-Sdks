@@ -309,6 +309,10 @@ void main() {
         'http://127.0.0.1.example.com',
         'http://localhost.example.com',
         'http://[2001:db8::1]',
+        // A WebView reads a leading zero as octal: these are 8.1.1.1 and 172.14.0.1.
+        'http://010.1.1.1',
+        'http://172.016.0.1',
+        'http://0127.0.0.1',
       ]) {
         expect(accepts(base), isFalse, reason: base);
       }

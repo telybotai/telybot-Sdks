@@ -33,6 +33,9 @@ final class TelyBotReplies: @unchecked Sendable {
     private struct Stored: Codable {
         let root: String
         let waits: [TelyBotWait]
+        /// `TelyBotRules.ownerMark` of the signed-in customer they are; `nil` for a
+        /// visitor's.
+        let owner: String?
     }
 
     /// Everything below `queue` is touched only on it.
@@ -41,6 +44,9 @@ final class TelyBotReplies: @unchecked Sendable {
     private var root: String?
     private var messagesURL: URL?
     private var waits: [TelyBotWait] = []
+    private var owner = TelyBotOwner()
+    /// Moves when the waits are forgotten; a look begun before it tells nobody.
+    private var customer = 0
     private var lastLook: Date = .distantPast
     /// The file is there but could not be read (data protection, before the first unlock
     /// after a restart). Until a read succeeds it is neither written nor deleted, and the
@@ -132,6 +138,7 @@ final class TelyBotReplies: @unchecked Sendable {
             self.readAgainIfItFailed()
             let movedOn = !fromOnScreen && TelyBotWait.pageMovedOn(self.waits, to: incoming)
             self.waits = TelyBotWait.merged(self.waits, with: incoming, fromOnScreen: fromOnScreen)
+            self.owner.listed()
             self.settle()
             // A hidden chat drew a row nobody saw: an order update, the bot, or a person's
             // reply. Only a look can tell which, and it lights the dot (and calls
@@ -142,15 +149,38 @@ final class TelyBotReplies: @unchecked Sendable {
     }
 
     /// A chat came on screen: what it has drawn, and whatever it draws while it stays,
-    /// is in front of the customer. Unread reads `false` from this moment.
-    func chatAppeared() {
+    /// is in front of the customer. Unread reads `false` from this moment. One that has
+    /// not rendered (offline, still loading) shows nothing yet: nothing is marked seen.
+    func chatAppeared(rendered: Bool) {
         lock.lock()
         storedOnScreen += 1
         storedUnread = false
         lock.unlock()
         queue.async {
-            self.waits = TelyBotWait.seen(self.waits)
+            self.waits = TelyBotWait.seen(self.waits, rendered: rendered)
             self.settle()
+        }
+    }
+
+    /// A chat already counted on screen has now rendered.
+    func chatRendered() {
+        queue.async {
+            self.waits = TelyBotWait.seen(self.waits, rendered: true)
+            self.settle()
+        }
+    }
+
+    /// `setUser` or `clearUser`, as marks (`TelyBotRules.ownerMark`). The same customer
+    /// keeps what is waiting; another one, or a sign-out, takes it and the unread flag.
+    func userSaid(previous: String?, next: String?, signedOut: Bool) {
+        queue.sync {
+            if owner.userSaid(previous: previous, next: next, signedOut: signedOut) {
+                customer += 1
+                waits = []
+                // The list on disk is theirs too, read or not.
+                unreadable = false
+            }
+            settle()
         }
     }
 
@@ -201,6 +231,7 @@ final class TelyBotReplies: @unchecked Sendable {
         lastLook = now
 
         let asked = waits
+        let asking = customer
         let group = DispatchGroup()
         let results = Results()
         for w in asked {
@@ -233,6 +264,7 @@ final class TelyBotReplies: @unchecked Sendable {
         group.notify(queue: queue) {
             // Offline is not "no reply": a failed look changes nothing, so a badge the
             // customer has not acted on stays until the page shows them the reply.
+            guard self.customer == asking else { return }
             var fresh = false
             for i in self.waits.indices {
                 guard let latest = results.get(self.waits[i].c), latest > self.waits[i].told else { continue }
@@ -258,13 +290,18 @@ final class TelyBotReplies: @unchecked Sendable {
         guard let file else { return }
         switch TelyBotWait.read(file) {
         case .missing:
-            return
+            _ = owner.read(stored: nil)
         case .unreadable:
             unreadable = true
             TelyBotLog.error("The reply list could not be read yet; trying again once the device is unlocked.")
         case .data(let data):
-            guard let stored = try? JSONDecoder().decode(Stored.self, from: data), stored.root == root else { return }
-            waits = TelyBotWait.checked(stored.waits)
+            guard let stored = try? JSONDecoder().decode(Stored.self, from: data), stored.root == root else {
+                _ = owner.read(stored: nil)
+                return
+            }
+            waits = owner.read(stored: stored.owner) ? [] : TelyBotWait.checked(stored.waits)
+            // Written back at once when it changed hands or was dropped.
+            if owner.mark != stored.owner || waits.isEmpty { save() }
         }
     }
 
@@ -285,7 +322,7 @@ final class TelyBotReplies: @unchecked Sendable {
         do {
             let directory = file.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(Stored(root: root, waits: waits)).write(to: file, options: .atomic)
+            try JSONEncoder().encode(Stored(root: root, waits: waits, owner: owner.mark)).write(to: file, options: .atomic)
             var url = file
             var values = URLResourceValues()
             values.isExcludedFromBackup = true

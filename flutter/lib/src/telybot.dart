@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'chat_page.dart';
 import 'client_id.dart';
+import 'owner.dart';
 import 'replies.dart';
 import 'visitor.dart';
 
@@ -15,9 +18,11 @@ import 'visitor.dart';
 /// TelyBot.show(context);                       // on a "Chat with us" tap
 /// ```
 ///
-/// There is no message API and no identify call. The one unread signal,
-/// [hasUnreadReply], is a reply from a person at the business that the chat has
-/// not shown yet — something the server can answer honestly (CONTRACT.md).
+/// There is no message API. Your signed-in customer can be offered to the chat
+/// ([setVisitor]) or proven to it with a token your server signs ([setUser]).
+/// The one unread signal, [hasUnreadReply], is a reply from a person at the
+/// business that the chat has not shown yet — something the server can answer
+/// honestly (CONTRACT.md).
 class TelyBot {
   // Static-only: the chat is a single presentation over the host app, and an
   // instance would suggest two of them could exist.
@@ -111,13 +116,31 @@ class TelyBot {
   /// HS256, `sub` = the customer's id in your system, `exp` within thirty
   /// days; pass a fresh one when it is about to expire. Null or anything that
   /// is not a JWT forgets it — call [clearUser] on sign-out.
+  ///
+  /// A fresh token for the same customer (the same `sub`) keeps the replies
+  /// waiting ([hasUnreadReply]); another customer's, or none after theirs,
+  /// forgets them.
+  ///
+  /// Call it after each app launch, BEFORE the chat is opened: nothing keeps
+  /// the token, and a chat opened without one after a signed-in chat reads as
+  /// a sign-out and drops that conversation from the device.
   static void setUser(String? token) {
-    telyBotUserToken.value = cleanUserToken(token);
+    _replaceUser(cleanUserToken(token), signedOut: false);
   }
 
-  /// Forgets [setUser]'s token — call it when the customer signs out.
+  /// Forgets [setUser]'s token — call it when the customer signs out. The
+  /// replies waiting go too, those of an earlier launch included.
   static void clearUser() {
-    telyBotUserToken.value = null;
+    _replaceUser(null, signedOut: true);
+  }
+
+  static void _replaceUser(String? next, {required bool signedOut}) {
+    final String? previous = telyBotUserToken.value;
+    // The same token again is no news; no token at all may still find an
+    // earlier launch's replies on the device.
+    if (next == previous && next != null) return;
+    TelyBotReplies.instance.userSaid(ownerMark(previous), ownerMark(next), signedOut: signedOut);
+    telyBotUserToken.value = next;
   }
 
   /// Presents the chat full-screen over the host app.
@@ -154,7 +177,19 @@ class TelyBot {
       // second WebView on the first, and closing once would look like nothing
       // happened. A question for the chat already open goes into its box.
       if (question != null) {
-        _page?.currentState?.prefill(question);
+        final TelyBotChatPageState? open = _page?.currentState;
+        if (open != null) {
+          open.prefill(question);
+        } else {
+          // Called again before the chat's first frame: the page is not built
+          // yet, so the question waits for it.
+          final GlobalKey<TelyBotChatPageState>? opening = _page;
+          WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+            if (identical(_page, opening)) {
+              opening?.currentState?.prefill(question);
+            }
+          });
+        }
       }
       return;
     }
@@ -165,13 +200,23 @@ class TelyBot {
     final NavigatorState navigator = Navigator.of(context, rootNavigator: true);
     final GlobalKey<TelyBotChatPageState> page = GlobalKey<TelyBotChatPageState>();
     _page = page;
-    final MaterialPageRoute<void> route = MaterialPageRoute<void>(
+    // Older Flutter versions never complete the future of a route taken out
+    // with removeRoute, so the page's own teardown ends the wait as well.
+    final Completer<void> gone = Completer<void>();
+    late final MaterialPageRoute<void> route;
+    route = MaterialPageRoute<void>(
       fullscreenDialog: true,
       builder: (BuildContext _) => TelyBotChatPage(
         key: page,
         chatUrl: chatUrl,
         onExternalLink: onExternalLink,
         question: question,
+        onDisposed: () {
+          _closed(route);
+          if (!gone.isCompleted) {
+            gone.complete();
+          }
+        },
       ),
     );
 
@@ -179,16 +224,21 @@ class TelyBot {
     _route = route;
     _isShowing = true;
     try {
-      await navigator.push(route);
+      await Future.any<void>(<Future<void>>[navigator.push(route), gone.future]);
     } finally {
-      // Cleared here rather than inside dismiss(), because the customer can
-      // also leave with the back gesture; state is reset on every exit path.
-      // The identity check keeps a slow teardown from clearing a newer chat.
-      if (identical(_route, route)) {
-        _isShowing = false;
-        _route = null;
-        _navigator = null;
-      }
+      // Cleared here as well as in dismiss(), because the customer can also
+      // leave with the back gesture; state is reset on every exit path.
+      _closed(route);
+    }
+  }
+
+  /// [route]'s chat has left the stack. The identity check keeps a slow
+  /// teardown from clearing a newer chat.
+  static void _closed(Route<void> route) {
+    if (identical(_route, route)) {
+      _isShowing = false;
+      _route = null;
+      _navigator = null;
     }
   }
 
@@ -205,10 +255,14 @@ class TelyBot {
     }
     if (route.isCurrent) {
       navigator.pop();
+      // Said now, not when the route's future completes: a show() straight
+      // after must open a new chat.
+      _closed(route);
     } else if (route.isActive) {
       // The host pushed one of their own screens over the chat. Popping would
       // close theirs; removing takes only ours out of the stack.
       navigator.removeRoute(route);
+      _closed(route);
     }
   }
 }

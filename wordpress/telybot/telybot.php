@@ -80,6 +80,41 @@ function telybot_client_id() {
 }
 
 /**
+ * Is this a host on the developer's own network?
+ *
+ * The same list as every Telybot SDK: localhost, `.localhost`, `.local`,
+ * loopback, private and link-local addresses.
+ *
+ * @param string $host Host part of a URL.
+ * @return bool
+ */
+function telybot_is_local_host( $host ) {
+	$host = trim( strtolower( (string) $host ), '[]' );
+
+	if ( 'localhost' === $host || '.localhost' === substr( $host, -10 ) || '.local' === substr( $host, -6 ) ) {
+		return true;
+	}
+
+	// No leading zeros: a browser reads 010.1.1.1 as octal, the public 8.1.1.1.
+	if ( preg_match( '/^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\z/', $host, $m ) ) {
+		$a = (int) $m[1];
+		$b = (int) $m[2];
+		if ( max( $a, $b, (int) $m[3], (int) $m[4] ) > 255 ) {
+			return false;
+		}
+
+		return 127 === $a || 10 === $a || ( 172 === $a && $b >= 16 && $b <= 31 )
+			|| ( 192 === $a && 168 === $b ) || ( 169 === $a && 254 === $b );
+	}
+
+	if ( false !== strpos( $host, ':' ) ) {
+		return '::1' === $host || 1 === preg_match( '/^(f[cd][0-9a-f]{0,2}|fe[89ab][0-9a-f]?):/', $host );
+	}
+
+	return false;
+}
+
+/**
  * Base URL the widget is loaded from, without a trailing slash.
  *
  * Overridable two ways because the two audiences differ: a staging site sets
@@ -88,6 +123,9 @@ function telybot_client_id() {
  *
  * widget.js derives its API endpoint from its own <script src>, so changing
  * this points both the script and its requests at the same host.
+ *
+ * Plain http is accepted only for a host on the developer's own network; any
+ * other override falls back to the default.
  *
  * @return string
  */
@@ -112,6 +150,11 @@ function telybot_base_url() {
 	// A malformed override would otherwise become a <script src> pointing at
 	// nothing, which fails silently in every browser. Fall back instead.
 	if ( empty( $host ) || ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+		return TELYBOT_DEFAULT_BASE_URL;
+	}
+
+	// Plain http would carry visitors' messages in the clear.
+	if ( 'http' === $scheme && ! telybot_is_local_host( $host ) ) {
 		return TELYBOT_DEFAULT_BASE_URL;
 	}
 

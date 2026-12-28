@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:telybot/src/owner.dart';
 import 'package:telybot/src/replies.dart';
+import 'package:telybot/src/telybot.dart';
 
 /// The reply check against a stand-in for `/widget/{clientId}/messages`.
 ///
@@ -201,5 +203,168 @@ void main() {
     expect(calls, before + 1);
     expect(replies.unread.value, isTrue);
     delay = Duration.zero;
+  });
+
+  // ------------------------------------------------------- whose replies
+
+  /// A token for [sub]; [n] makes another token for the same customer.
+  String token(String sub, [int n = 1]) =>
+      'eyJhbGciOiJIUzI1NiJ9.${base64Url.encode(utf8.encode('{"sub":"$sub","exp":$n}')).replaceAll('=', '')}.sig';
+
+  /// A chat on screen listed one wait, a person answered, and the chat is
+  /// closed: unread.
+  Future<void> waitAndReply(TelyBotReplies replies, String clientId) async {
+    rows = <Map<String, String>>[
+      <String, String>{'from': 'human', 'at': reply},
+    ];
+    replies.start(chatUrl(clientId), clientId);
+    replies.onWaits(<Object>[
+      <String, Object>{'c': chat, 'at': asked, 't': DateTime.now().millisecondsSinceEpoch},
+    ], chatUrl: chatUrl(clientId), fromOnScreen: true);
+    await replies.look(forced: false);
+    expect(replies.unread.value, isTrue);
+  }
+
+  Future<String?> raw(String clientId) async =>
+      (await SharedPreferences.getInstance()).getString('telybot_waits_$clientId');
+
+  Future<void> expectForgotten(TelyBotReplies replies, String clientId) async {
+    final int before = calls;
+    await pumpEventQueue();
+    await replies.look(forced: true);
+    expect(calls, before, reason: 'nothing is asked');
+    expect(replies.unread.value, isFalse);
+    expect(await raw(clientId), isNull);
+  }
+
+  test('TelyBot.setUser / clearUser: a fresh token keeps, a sign-out or switch forgets', () async {
+    const String clientId = 'tb_live_111111111111111111111111';
+    final TelyBotReplies replies = TelyBotReplies.instance;
+    TelyBot.setUser(token('a'));
+    await waitAndReply(replies, clientId);
+    expect((await stored(clientId))['owner'], ownerMark(token('a')));
+    expect(await raw(clientId), isNot(contains(token('a'))));
+
+    TelyBot.setUser(token('a', 2));
+    await pumpEventQueue();
+    expect(replies.unread.value, isTrue, reason: 'the same customer');
+    expect(((await stored(clientId))['waits']! as List<Object?>).length, 1);
+
+    TelyBot.clearUser();
+    await expectForgotten(replies, clientId);
+
+    // A bot apiece: one watcher looks at most once a minute for a bot.
+    const String switched = 'tb_live_555555555555555555555555';
+    TelyBot.setUser(token('a'));
+    await waitAndReply(replies, switched);
+    TelyBot.setUser(token('b'));
+    await expectForgotten(replies, switched);
+
+    const String left = 'tb_live_666666666666666666666666';
+    await waitAndReply(replies, left);
+    TelyBot.setUser(null);
+    await expectForgotten(replies, left);
+  });
+
+  test('signed out while a look is waiting on the network: nobody is told', () async {
+    const String clientId = 'tb_live_222222222222222222222222';
+    final TelyBotReplies replies = TelyBotReplies.fresh();
+    int told = 0;
+    replies.onReply = () => told++;
+    final String? a = ownerMark(token('a'));
+    replies.userSaid(null, a, signedOut: false);
+    rows = <Map<String, String>>[
+      <String, String>{'from': 'human', 'at': reply},
+    ];
+    replies.start(chatUrl(clientId), clientId);
+    replies.onWaits(<Object>[
+      <String, Object>{'c': chat, 'at': asked, 't': DateTime.now().millisecondsSinceEpoch},
+    ], chatUrl: chatUrl(clientId), fromOnScreen: true);
+    delay = const Duration(milliseconds: 300);
+    final int before = calls;
+    final Future<void> look = replies.look(forced: false);
+    while (calls == before) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    replies.userSaid(a, null, signedOut: true);
+    await look;
+    await pumpEventQueue();
+    delay = Duration.zero;
+    expect(told, 0);
+    expect(replies.unread.value, isFalse);
+    expect(await raw(clientId), isNull);
+  });
+
+  test('after a restart: another customer, or a sign-out, forgets; the same one keeps', () async {
+    const String clientId = 'tb_live_333333333333333333333333';
+    final String? a = ownerMark(token('a'));
+    final String? b = ownerMark(token('b'));
+    Future<void> earlier() async {
+      final TelyBotReplies replies = TelyBotReplies.fresh();
+      replies.userSaid(null, a, signedOut: false);
+      await waitAndReply(replies, clientId);
+    }
+
+    await earlier();
+    TelyBotReplies next = TelyBotReplies.fresh()..start(chatUrl(clientId), clientId);
+    next.userSaid(null, a, signedOut: false);
+    await pumpEventQueue();
+    expect(next.unread.value, isTrue, reason: 'the same customer');
+    next.userSaid(a, b, signedOut: false);
+    await expectForgotten(next, clientId);
+
+    // setUser after the list was read, and before init.
+    await earlier();
+    next = TelyBotReplies.fresh()..start(chatUrl(clientId), clientId);
+    await pumpEventQueue();
+    next.userSaid(null, b, signedOut: false);
+    await expectForgotten(next, clientId);
+
+    await earlier();
+    next = TelyBotReplies.fresh();
+    next.userSaid(null, b, signedOut: false);
+    next.start(chatUrl(clientId), clientId);
+    await expectForgotten(next, clientId);
+
+    await earlier();
+    next = TelyBotReplies.fresh();
+    next.userSaid(null, null, signedOut: true);
+    next.start(chatUrl(clientId), clientId);
+    await expectForgotten(next, clientId);
+  });
+
+  test("a visitor's waits stay when the app says nothing, and into a sign-in", () async {
+    const String clientId = 'tb_live_444444444444444444444444';
+    await waitAndReply(TelyBotReplies.fresh(), clientId);
+    expect((await stored(clientId)).containsKey('owner'), isFalse);
+
+    final TelyBotReplies next = TelyBotReplies.fresh()..start(chatUrl(clientId), clientId);
+    await pumpEventQueue();
+    expect(next.unread.value, isTrue);
+    next.userSaid(null, null, signedOut: false);
+    await pumpEventQueue();
+    expect(next.unread.value, isTrue, reason: 'setUser(null) with nobody before');
+    next.userSaid(null, ownerMark(token('a')), signedOut: false);
+    await pumpEventQueue();
+    expect(next.unread.value, isTrue, reason: 'signing in carries on');
+    expect((await stored(clientId))['owner'], ownerMark(token('a')));
+  });
+
+  test("setUser right behind init: the start's own look asks nothing for the one before", () async {
+    const String clientId = 'tb_live_777777777777777777777777';
+    final TelyBotReplies earlier = TelyBotReplies.fresh();
+    earlier.userSaid(null, ownerMark(token('a')), signedOut: false);
+    await waitAndReply(earlier, clientId);
+
+    final int before = calls;
+    int told = 0;
+    final TelyBotReplies next = TelyBotReplies.fresh()..onReply = () => told++;
+    next.start(chatUrl(clientId), clientId);
+    next.userSaid(null, ownerMark(token('b')), signedOut: false);
+    await pumpEventQueue();
+    expect(calls, before);
+    expect(told, 0);
+    expect(next.unread.value, isFalse);
+    expect(await raw(clientId), isNull);
   });
 }

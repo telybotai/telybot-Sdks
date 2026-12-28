@@ -23,7 +23,8 @@ const CLIENT_ID_PATTERN = /^tb_live_[0-9a-f]{8,48}$/;
 /**
  * Returns the id, or throws.
  *
- * Throwing is deliberate here and nowhere else in this package. A malformed
+ * Throwing is deliberate, here and for a bad `baseUrl` (`normaliseBaseUrl`),
+ * and nowhere else in this package. A malformed
  * client id is a mistake in the integrator's own source: it fails identically
  * on every run, so it surfaces on the first launch in development and can
  * never reach a customer. A failed page load is the opposite — a runtime
@@ -48,7 +49,8 @@ export function assertClientId(clientId: string): string {
 export function isLocalHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
   if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  // No leading zeros: a WebView reads `010.1.1.1` as octal, the public 8.1.1.1.
+  const v4 = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(h);
   if (v4) {
     const a = Number(v4[1]);
     const b = Number(v4[2]);
@@ -119,6 +121,28 @@ export function chatUrl(clientId: string, baseUrl?: string): string {
 /** The embeddable widget script for a deployment. */
 export function widgetScriptUrl(baseUrl?: string): string {
   return `${normaliseBaseUrl(baseUrl)}/widget.js`;
+}
+
+/** The Capacitor bridge on `window`, or null on a plain web page and in SSR. */
+export function capacitorBridge(): Record<string, any> | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as unknown as { Capacitor?: Record<string, any> }).Capacitor;
+  return bridge ?? null;
+}
+
+/**
+ * In the installed iOS or Android app. `window.Capacitor` alone does not say
+ * so: the same app built for the web has it too.
+ */
+export function isNativePlatform(): boolean {
+  const bridge = capacitorBridge();
+  if (!bridge) return false;
+  try {
+    if (typeof bridge.isNativePlatform === 'function') return Boolean(bridge.isNativePlatform());
+    return Boolean(bridge.isNative);
+  } catch {
+    return false;
+  }
 }
 
 /** Console-only. Nothing in this package reports a runtime problem by throwing. */
