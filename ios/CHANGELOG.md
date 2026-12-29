@@ -1,5 +1,30 @@
 # Changelog — TelyBot (iOS)
 
+## 2.1.1 — unreleased
+
+* **A signed-in customer keeps their chat.** Try again and the reload after the web process
+  ended no longer sign a `setUser` customer out and start a new conversation. A second
+  process death within a minute shows the retry screen.
+* **Replies belong to the customer who is signed in.** `clearUser()`, or another customer's
+  token, forgets the previous customer's waiting reply, also after the app was restarted. A
+  fresh token for the same customer keeps it. Call `clearUser()` when a customer signs out,
+  not at every launch: it also drops a visitor's waiting reply. An unchanged `setVisitor` or
+  `setUser` does nothing.
+* **`TelyBotChatControlling`** for embedded chats (`prefill`, `reload`, `active`), and
+  `active:` on the SwiftUI `TelyBotView`. With `active` off, a reply stays unread.
+* **Loading.** A redirect on the first load is followed only to the same host (or its `www.`
+  form), path and port, and never from https to http. An HTTP error page shows the retry
+  screen and never replaces a conversation. A reply is not marked seen by a chat that did not
+  load. The bridge listens only to the chat's own main frame.
+* **Looks.** "Match the visitor" follows the device again; the retry screen's wording matches
+  Android and takes your accent colour; a floating iPad keyboard no longer shrinks the chat;
+  a notice is shown when no app can open a link.
+* **Privacy.** The privacy manifest declares the user id and marks its data types as linked;
+  logs carry no full URLs. A visitor's phone number whose first digit after `+` is 0 is
+  dropped.
+* **`http://` hosts written with leading zeros** (`http://010.1.1.1`) are refused: a web view
+  reads them as another, public address.
+
 ## 2.1.0 — 2026-12-14
 
 * **`setUser(_:)` / `clearUser()`.** Your signed-in customer, proven: a JWT your server signed

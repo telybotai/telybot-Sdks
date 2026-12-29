@@ -1,5 +1,21 @@
 # Changelog — @telybot/capacitor
 
+## 2.1.1 — unreleased
+
+* **On the web, the full-screen chat is a browser tab of the customer's.** `open()` opens it
+  and resolves `true`; a blocked popup resolves `false`. The tab cannot be watched or closed
+  from your page (a browser does not allow it for a page on another site), so there
+  `isShowing` reads `false` and `close()` resolves `false`. Earlier versions said both
+  worked: `isShowing` could stick at `true`, and `close()` closed nothing. For a chat your
+  page controls on the web, use `embedWidget()`. In an installed app nothing changes.
+* **`embedWidget()`** called again while the first call is loading waits for the same load,
+  and a failed load can be tried again. In an installed app the embedded chat is recorded as
+  an app chat.
+* **`isShowing`** no longer sticks when a web view hands back its own window.
+* **Types** resolve in TypeScript CommonJS projects on `node16` and `nodenext`.
+* **`http://` hosts written with leading zeros** (`http://010.1.1.1`) are refused: a web view
+  reads them as another, public address.
+
 ## 2.1.0 — 2026-12-14
 
 * **`identify(token)`** on the embedded widget's controls (`getEmbeddedWidget()`). Your

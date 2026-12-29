@@ -1,5 +1,20 @@
 # Changelog — @telybot/react-native
 
+## 2.1.1 — unreleased
+
+* **`useTelyBotReplies({ userToken })`.** Pass the signed-in customer's token (or `null` when
+  nobody is signed in) and the reply badge knows whose it is while no chat is on screen:
+  signing out or switching customer clears the previous customer's waiting reply, and a
+  fresh token for the same customer keeps it. Left out, the hook behaves as before.
+* **Loading.** A redirect on the first load to the `www.` form or to https is followed; one
+  to anywhere else shows the retry screen, and so does an error page after a followed
+  redirect. A `baseUrl` with `:443` or `:80` loads on iOS.
+* **The reply check** sends no cookies and ignores an answer from another site or one over
+  1 MB. An inline storage object is no longer read again on every render.
+* **`show()`** accepts any value and uses only text, so `onPress={bot.show}` type-checks.
+* **`http://` hosts written with leading zeros** (`http://010.1.1.1`) are refused: a web view
+  reads them as another, public address.
+
 ## 2.1.0 — 2026-12-14
 
 * **`userToken` prop** on `<TelyBot />` and `<TelyBotChat />`. Your signed-in customer, proven: a

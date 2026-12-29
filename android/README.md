@@ -15,7 +15,7 @@ taking your app down with it.
 
 ## Install
 
-Published on **JitPack**; `v2.1.0` resolves today (the repository is tagged, and JitPack builds
+Published on **JitPack**; `v2.1.1` resolves today (the repository is tagged, and JitPack builds
 the `android/` project from that tag):
 
 ```kotlin
@@ -28,16 +28,16 @@ dependencyResolutionManagement {
 }
 
 // app/build.gradle.kts
-implementation("com.github.telybotai:telybot-Sdks:v2.1.0")
+implementation("com.github.telybotai:telybot-Sdks:v2.1.1")
 ```
 
 To build against an unreleased commit instead, publish it locally from a clone:
 
 ```bash
-cd android && ./gradlew :telybot:publishToMavenLocal   # com.telybot:telybot:2.1.0
+cd android && ./gradlew :telybot:publishToMavenLocal   # com.telybot:telybot:2.1.1
 ```
 
-and add `mavenLocal()` to your repositories, with `implementation("com.telybot:telybot:2.1.0")`.
+and add `mavenLocal()` to your repositories, with `implementation("com.telybot:telybot:2.1.1")`.
 `com.telybot:telybot` on Maven Central is the intended long-term home; it is not there yet, and
 this README will say so until it is.
 
@@ -352,7 +352,7 @@ Stated plainly, because finding these out after shipping is worse:
 ```bash
 cd android
 ./gradlew :telybot:assembleRelease      # telybot/build/outputs/aar/
-./gradlew :telybot:publishToMavenLocal  # com.telybot:telybot:2.1.0
+./gradlew :telybot:publishToMavenLocal  # com.telybot:telybot:2.1.1
 ./gradlew :telybot:lintRelease          # kept at zero errors
 ```
 

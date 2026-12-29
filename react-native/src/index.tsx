@@ -38,7 +38,7 @@ export type {TelyBotReplies, TelyBotRepliesOptions, TelyBotStorage, TelyBotVisit
 const DEFAULT_BASE_URL = 'https://telybot.com';
 
 /** This package's version — `version` in package.json, which the suite holds it to. */
-const SDK_VERSION = '2.1.0';
+const SDK_VERSION = '2.1.1';
 
 /** The shape the platform issues. Kept identical to the server's own check. */
 const CLIENT_ID = /^tb_live_[0-9a-f]{8,48}$/;

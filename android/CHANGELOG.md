@@ -1,5 +1,30 @@
 # Changelog — com.telybot:telybot
 
+## 2.1.1 — unreleased
+
+* **A signed-in customer keeps their chat.** Try again, `reload()` and the reload after the
+  chat's renderer crashed no longer sign a `setUser` customer out and start a new conversation.
+* **Replies belong to the customer who is signed in.** `clearUser()`, or another customer's
+  token, clears the previous customer's waiting reply, also after the app was restarted. A
+  fresh token for the same customer keeps it. Call `clearUser()` when a customer signs out,
+  not at every launch: it also drops a visitor's waiting reply.
+* **`show()` and `dismiss()`.** `show()` twice no longer opens two chats, and `dismiss()` right
+  after `show()` closes the chat. `isShowing` is true from `show()` and false from `dismiss()`.
+* **Back** leaves the chat from the retry screen.
+* **Files.** The picker offers every type the chat accepts, and several files when the chat
+  allows it.
+* **Questions and replies.** `reload()` followed by `prefill()` keeps the question; a question
+  is trimmed and cut at 500 characters on every path; a reply is marked seen only by a chat
+  that drew it; a late `init` still checks for replies, and the check gives up after 20 seconds.
+* **Loading.** A redirect on the first load is followed only to the same host (or its `www.`
+  form), path and port, and never from https to http. `data:`, `blob:` and `javascript:`
+  navigations are blocked. A picture or font with a failed certificate no longer covers the
+  chat, and a link back to the chat no longer replaces the conversation on screen. After a
+  renderer crash the chat reloads once by itself, and a missing WebView at that moment no
+  longer crashes the app.
+* **`http://` hosts written with leading zeros** (`http://010.1.1.1`) are refused: a web view
+  reads them as another, public address.
+
 ## 2.1.0 — 2026-12-14
 
 * **`setUser(token)` / `clearUser()`.** Your signed-in customer, proven: a JWT your server

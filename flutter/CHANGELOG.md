@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.1.1 — unreleased
+
+* **A signed-in customer keeps their chat.** Try again no longer signs a `setUser` customer out
+  and starts a new conversation.
+* **Replies belong to the customer who is signed in.** `clearUser()`, or another customer's
+  token, clears the previous customer's waiting reply, also after the app was restarted. A
+  fresh token for the same customer keeps it. Call `clearUser()` when a customer signs out,
+  not at every launch: it also drops a visitor's waiting reply.
+* **`show()` and `dismiss()`.** `dismiss()` followed at once by `show()` opens the chat;
+  `dismiss()` under a screen of your own leaves `show()` usable; a second `show(question:)`
+  before the chat has drawn keeps its question.
+* **Loading.** An HTTP 4xx or 5xx shows the retry screen. A redirect on the first load to the
+  `www.` form or to https is followed; one to anywhere else shows the retry screen instead
+  of opening the browser. A cancelled load on iOS no longer shows the retry screen.
+* **`http://` hosts written with leading zeros** (`http://010.1.1.1`) are refused: a web view
+  reads them as another, public address.
+* Needs `webview_flutter` 4.8.0 or later.
+
 ## 2.1.0 — 2026-12-14
 
 * **`TelyBot.setUser(token)` / `clearUser()`.** Your signed-in customer, proven: a JWT your

@@ -4,7 +4,7 @@ Tags: chatbot, live chat, customer support, ai, assistant
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.1.0
+Stable tag: 2.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -242,6 +242,12 @@ Both options this plugin owns — your client id and the credit-link setting —
 are removed, on every site of a network install. Nothing else is stored.
 
 == Changelog ==
+
+= 2.1.1 =
+* "External services" below lists everything the chat sends to Telybot, and when.
+* A `TELYBOT_BASE_URL` or `telybot_base_url` that starts with `http://` and names a host
+  outside your own network is ignored, and the default host is used. A host written with
+  leading zeros (`http://010.1.1.1`) counts as outside it.
 
 = 2.1.0 =
 * No change to the plugin: its version moves with the Telybot app SDKs. The chat it adds is
