@@ -27,6 +27,24 @@ enum TelyBotFailure: Equatable {
 
 enum TelyBotRules {
 
+    // MARK: - The host app's own set-up
+
+    /// The line an app must carry for "Take Photo or Video" in the chat's attach
+    /// sheet. Without it iOS ends the app the moment a customer taps that option, in
+    /// front of them, and nothing in a build or in review says so beforehand.
+    static let cameraUsageKey = "NSCameraUsageDescription"
+
+    /// What to log at start when the app's Info.plist has no camera line (missing, not
+    /// a string, or blank), or `nil` when it has one. The SDK cannot supply the line:
+    /// the wording is the app's own.
+    static func missingCameraLine(info: [String: Any]?) -> String? {
+        let words = (info?[cameraUsageKey] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard words.isEmpty else { return nil }
+        return "TelyBot: this app's Info.plist has no \(cameraUsageKey). When photos and files are on "
+            + "for your bot, iOS closes the app as soon as a customer chooses Take Photo in the chat. "
+            + "Add the key with a sentence of your own, for example \"Attach a photo to your support conversation.\""
+    }
+
     static let noAppForLink = "No app on this device can open that link."
 
     // MARK: - Loading

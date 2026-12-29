@@ -6,6 +6,22 @@ final class TelyBotRulesTests: XCTestCase {
 
     private let chat = URL(string: "https://telybot.com/chat/tb_live_3f9a2c81")!
 
+    // MARK: - The host app's own set-up
+
+    func testAnAppWithoutTheCameraLineIsToldAtStart() {
+        for info: [String: Any]? in [nil, [:], ["NSCameraUsageDescription": ""], ["NSCameraUsageDescription": "   "], ["NSCameraUsageDescription": 3]] {
+            let said = TelyBotRules.missingCameraLine(info: info)
+            XCTAssertNotNil(said, "no usable line in \(String(describing: info))")
+            XCTAssertTrue(said?.contains("NSCameraUsageDescription") == true, "it names the key to add")
+            XCTAssertTrue(said?.contains("Take Photo") == true, "and what the customer would have tapped")
+        }
+    }
+
+    func testAnAppWithTheCameraLineIsToldNothing() {
+        XCTAssertNil(TelyBotRules.missingCameraLine(info: ["NSCameraUsageDescription": "Attach a photo to your support conversation."]))
+        XCTAssertEqual(TelyBotRules.cameraUsageKey, "NSCameraUsageDescription")
+    }
+
     // MARK: - Later loads
 
     func testALaterLoadWithATokenSaysWhoIsSignedIn() {

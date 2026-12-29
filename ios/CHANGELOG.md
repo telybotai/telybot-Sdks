@@ -24,6 +24,10 @@
   dropped.
 * **`http://` hosts written with leading zeros** (`http://010.1.1.1`) are refused: a web view
   reads them as another, public address.
+* **A missing camera line is said at start.** `initialize` logs an error when your app's
+  `Info.plist` has no `NSCameraUsageDescription`: without it iOS closes the app when a customer
+  chooses Take Photo in the chat. Nothing else changes; a bot with photos and files off can
+  ignore it.
 
 ## 2.1.0 — 2026-12-14
 

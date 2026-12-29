@@ -52,6 +52,18 @@ Needs Flutter 3.24 (Dart 3.5) or later. Android and iOS only. `webview_flutter` 
 Flutter web is out; desktop depends entirely on whether `webview_flutter`
 supports it, and nothing in this package has been tested there.
 
+**Android: the app needs the INTERNET permission.** This package is pure Dart
+and has no Android manifest of its own, and none of the packages it uses
+declares the permission either. Flutter's app template adds it to the debug and
+profile manifests only, so a chat that works while you develop shows "Chat could
+not load. Check your internet connection" in the released APK. Unless your app
+already has it, add this line to `android/app/src/main/AndroidManifest.xml`,
+above `<application>`:
+
+```xml
+<uses-permission android:name="android.permission.INTERNET"/>
+```
+
 Get your client id from **Install** in the
 [Telybot dashboard](https://telybot.com/app/). It looks like
 `tb_live_` followed by 8–48 lowercase hex characters.

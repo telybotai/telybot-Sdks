@@ -68,6 +68,12 @@ public enum TelyBot {
             let configuration = try TelyBotConfiguration(clientId: clientId, baseUrl: baseUrl)
             state.configuration = configuration
             TelyBotReplies.shared.start(configuration)
+            // Said once, at start, where a developer reads it: an app without the camera
+            // line is ended by iOS when a customer chooses Take Photo. Logged as an error
+            // and nothing more, because a bot with photos and files off needs no line.
+            if let warning = TelyBotRules.missingCameraLine(info: Bundle.main.infoDictionary) {
+                TelyBotLog.error(warning)
+            }
         } catch {
             state.configuration = nil
             fail("TelyBot.initialize failed and the bot is disabled. \(error)")

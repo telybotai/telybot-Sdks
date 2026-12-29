@@ -328,6 +328,7 @@ All of this is the hosted page's, so it reaches your app without an SDK update:
   above), but the sheet's "Take Photo or Video" option needs
   `NSCameraUsageDescription` in your app — this SDK cannot supply it, and without it
   iOS terminates your app when a customer taps that option.
+  `initialize` logs an error in the Xcode console when the line is missing.
 * **iOS and iPadOS.** Mac Catalyst is not tested and not claimed.
 * **Clearing the app's website data clears the conversation on that device.**
 
